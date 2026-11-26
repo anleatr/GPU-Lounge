@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f4f7fb">
+  <meta name="local-token" content="__LOCAL_TOKEN__">
+  <title>GPU 候机室 · AutoDL 监测台</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script><script src="/account.js" defer></script><script src="/images.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="GPU 候机室首页"><span class="brand-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/></svg></span><span>GPU 候机室<small>AUTODL WATCH</small></span></a>
+    <div class="nav-label">工作空间</div>
+    <button class="nav-item active" data-view="account"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></span>用户配置</button>
+    <button class="nav-item" data-view="dashboard"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>资源监测</button>
+    <button class="nav-item" data-view="queue"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"/></svg></span>任务队列</button>
+    <button class="nav-item" data-view="settings"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.7 2.3-2 .9L4.5 6l-2 3.5L4 11.2v2L2.5 15l2 3.5 2.3-.2 2 .9.7 2.3h5l.7-2.3 2-.9 2.3.2 2-3.5-1.5-1.8v-2l1.5-1.7-2-3.5-2.3.2-2-.9-.7-2.3h-5Z"/><circle cx="12" cy="12" r="3"/></svg></span>通知设置</button>
+    <div class="sidebar-bottom"><span class="online-dot"></span>本地服务 <span id="connection">连接中</span></div>
+  </aside>
+  <main>
+    <header class="topbar"><span class="breadcrumb">工作空间 <span>/</span> <b id="view-title">用户配置</b></span><div class="top-actions"><span id="clock"></span><button id="data-storage" class="button small hidden" type="button">数据存储</button><button id="desktop-notify" class="button small">开启桌面提醒</button></div></header>
+    <div id="stale-backend" class="notice stale-backend" role="alert" hidden></div>
+    <section id="account" class="view">
+      <section id="autodl-connection" class="panel account-overview" aria-labelledby="autodl-title" data-session="not_open">
+        <div class="account-toolbar">
+          <div class="account-identity"><h2 id="autodl-title">AutoDL 账户</h2><span id="account-name" class="account-name hidden"></span><span id="browser-session-badge" class="badge neutral">未登录</span></div>
+          <div class="account-controls"><button id="open-browser" type="button" class="button small">登录</button><button id="check-browser" type="button" class="button small" disabled>检查登录</button><button id="logout-browser" type="button" class="button small">退出登录</button></div>
+        </div>
+        <p id="browser-status" class="account-status hidden" role="status" aria-live="polite"></p>
+        <p id="browser-busy" class="account-status hidden">账户操作中</p>
+        <div class="account-summary">
+          <div class="wallet-values"><div><span>账户余额</span><strong id="wallet-balance">—</strong></div><div><span>代金券</span><strong id="wallet-vouchers">—</strong></div></div>
+          <div class="account-sync"><p id="browser-checked-at" class="account-meta">尚未核验</p><p id="wallet-status" class="account-meta" role="status">未查询余额</p><button id="refresh-wallet" type="button" class="button small">刷新余额</button></div>
+        </div>
+        <details class="wallet-credentials"><summary>余额 Token 设置 <span id="wallet-key-status" role="status">未配置</span></summary>
+          <form id="wallet-form"><label>AutoDL 开发者 Token<input name="token" type="password" maxlength="2048" autocomplete="new-password" placeholder="输入开发者 Token"></label><div class="wallet-form-footer"><label class="check-label"><input name="rememberToken" type="checkbox">加密记住 Token</label><div class="account-controls"><button type="submit" class="button primary small">保存并查询</button><button id="clear-wallet" type="button" class="button small">清除 Token</button></div></div></form>
+        </details>
+      </section>
+      <section class="panel account-card account-instances" aria-labelledby="instances-title"><div class="panel-heading"><div><h2 id="instances-title">我的实例</h2><p id="instances-status" role="status">尚未同步</p></div><button id="sync-instances" type="button" class="button small">同步实例</button></div><div id="account-instances" class="instance-list"><p class="hint">尚未同步实例</p></div></section>
+    </section>
+    <section id="dashboard" class="view hidden">
+
+
+        <section class="panel composer"><div class="panel-heading"><div><h2>建立监测任务</h2><p id="login-link">开始监测前，请先登录。 <button type="button" id="go-account" class="text-button">前往用户配置 →</button></p></div></div>
+          <div class="mode-tabs" role="tablist" aria-label="任务模式"><button type="button" class="mode active" data-mode="create" role="tab" aria-selected="true">＋ 新建实例</button><button type="button" class="mode" data-mode="clone" role="tab" aria-selected="false">⇄ 迁移克隆</button></div>
+          <form id="task-form">
+            <div id="live-source-fields" class="hidden"><label>选择源实例<select name="sourceId"><option value="">请先同步 AutoDL 实例</option></select></label></div>
+
+            <fieldset class="region-field"><legend id="region-label">监测地区 <small>可多选</small></legend><div id="regions" class="region-options"></div></fieldset>
+            <section class="gpu-candidates" aria-labelledby="gpu-candidates-title">
+              <div class="candidate-header"><h3 id="gpu-candidates-title">GPU 候选配置</h3><button id="sync-gpus" type="button" class="button small">同步 AutoDL 型号</button></div>
+              <p id="gpu-model-hint" class="hint" role="status"></p>
+              <section class="candidate-card" aria-labelledby="primary-candidate-title">
+                <div class="candidate-card-header"><h4 id="primary-candidate-title">候选配置 1</h4><button id="remove-primary-candidate" type="button" class="text-button danger candidate-remove hidden" aria-label="移除候选配置 1">移除</button></div>
+                <div class="candidate-fields"><label class="candidate-model-field"><span id="gpu-model-title">GPU 精确型号</span><select name="gpuModel" required aria-describedby="gpu-model-hint"><option value="" disabled selected>请先点“同步 AutoDL 型号”</option><option value="__custom__">其他型号（精确填写）</option></select></label><label>GPU 数量<select name="gpuCount"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>10</option><option>12</option></select></label><label>额外扩容 <span class="unit">GB</span><input name="extraDiskGB" type="number" min="0" max="100000" value="0" required></label><label id="custom-gpu-field" class="candidate-custom-field hidden">其他 GPU 精确型号<input name="customGpuModel" maxlength="80" placeholder="按 AutoDL 完整名称填写，如 A100 80GB" aria-describedby="gpu-model-hint" disabled></label></div>
+              </section>
+              <div id="gpu-candidate-list"></div>
+              <div class="candidate-footer">
+                <button id="add-gpu-candidate" type="button" class="button small">＋ 添加候选配置</button>
+              </div>
+            </section>
+            <!-- 环境 CUDA：新建时由下方官方镜像的第四级带入，克隆时随源实例，不需要单独填写。 -->
+            <input name="cuda" type="hidden" value="">
+            <div id="create-fields" class="image-picker">
+              <div class="image-picker-heading"><strong>AutoDL 官方基础镜像</strong><button id="sync-images" type="button" class="button small">同步官方镜像</button></div>
+              <p id="image-status" class="hint" role="status" aria-live="polite">登录后点击同步，依次选择框架、框架版本、Python 和 CUDA。</p>
+              <div class="field-grid"><label>框架名称<select id="image-framework" aria-label="镜像框架" disabled><option value="">请先同步官方镜像</option></select></label><label>框架版本<select id="image-version" aria-label="镜像框架版本" disabled><option value="">请先选择框架</option></select></label><label>Python 版本（系统）<select id="image-python" aria-label="镜像 Python 版本" disabled><option value="">请先选择框架版本</option></select></label><label>CUDA 版本<select id="image-cuda" aria-label="镜像 CUDA 版本" disabled><option value="">请先选择 Python</option></select></label></div>
+              <label>已选镜像完整路径<input name="imagePath" value="" placeholder="完成上方四级选择后自动生成" readonly aria-describedby="image-status"></label>
+
+            </div>
+            <div id="clone-fields" class="hidden">
+
+              <label class="check-label"><input type="checkbox" name="copyDataDisk" checked>同时复制数据盘</label>
+              <div id="copy-disk-note" class="notice">克隆系统盘并复制数据盘，目标扩容至少等于源扩容。源实例会保留。</div>
+            </div>
+            <div class="task-submit"><label id="consent-label" class="consent hidden"><input type="checkbox" name="paidConsent"><span>我授权按 AutoDL 实时报价自动创建或克隆实例并开机，产生相应费用。</span></label>
+              <button type="submit" id="submit-task" class="button primary wide">创建任务</button>
+            </div>
+            <details id="advanced-settings" class="advanced-settings"><summary>高级设置</summary><div class="advanced-content">
+              <div class="field-grid">
+                <label>任务名称<input name="name" placeholder="例如：今晚的训练任务" maxlength="80"></label>
+                <label>发现空卡后<select name="action"><option value="execute" selected>自动创建并开机</option><option value="observe">只通知，停在提交之前</option></select></label>
+              </div>
+            <div class="form-divider"><span>AutoDL 官方报价</span><small>人民币 · 按量计费</small></div>
+            <section id="pricing-card" class="pricing-card" aria-label="当前配置报价">
+              <div class="price-values single"><div><span>单卡每小时</span><strong id="price-unit">—</strong></div></div>
+              <p id="price-detail" class="price-detail" hidden>配置每小时 <span id="price-hourly">—</span><span id="price-cards"></span> · 磁盘每日 <span id="price-storage">—</span></p>
+              <p id="price-status" class="hint" role="status">选好配置后读取报价；真实价格来自 AutoDL 页面。</p>
+              <p id="price-source" class="price-meta">尚未读取</p><button id="refresh-pricing" type="button" class="button small">读取当前配置报价</button>
+
+            </section>
+
+            <label>监测时长 <span class="unit">分钟</span><input name="timeoutMinutes" type="number" min="1" max="10080" value="1440" required></label>
+            <div id="balance-fields">
+              <label class="check-label"><input type="checkbox" name="balanceGuard" checked>提交前检查账户余额（可选）</label>
+              <div class="field-grid"><label>预计运行时长 <span class="unit">小时</span><input name="expectedHours" type="number" min="0.1" max="8760" step="0.1" value="1" required></label><label>保留余额 <span class="unit">元</span><input name="balanceReserve" type="number" min="0" max="1000000" step="0.01" value="0" required></label></div>
+              <label class="check-label"><input type="checkbox" name="includeVouchers">将代金券计入预算</label>
+              <p id="budget-status" class="notice" role="status">配置余额 Token 后可预检。</p><button id="check-budget" type="button" class="button small">刷新余额并预检预算</button>
+
+            </div>
+            <label>检查间隔 <span class="unit">秒</span><input name="pollSeconds" type="number" min="1" max="600" step="1" value="1" required aria-describedby="poll-hint"></label>
+            <p id="poll-hint" class="hint">每轮开始之间的间隔，默认 1 秒。</p>
+            <div class="field-grid"><label>每轮扫描范围<select name="scanScope" aria-describedby="scan-hint"><option value="first-page" selected>首页优先，定期完整翻页</option><option value="full">每轮完整翻页</option></select></label><label>完整翻页间隔 <span class="unit">秒</span><input name="fullScanSeconds" type="number" min="10" max="3600" step="1" value="20" required aria-describedby="scan-hint"></label></div>
+            <p id="scan-hint" class="hint">首页优先时，按设定间隔检查后续页面。</p>
+            </div></details>
+          </form>
+        </section>
+    </section>
+    <section id="queue" class="view hidden">
+      <div class="metrics"><article><span>监测与执行中</span><strong id="metric-active">0</strong></article><article><span>已完成任务</span><strong id="metric-done">0</strong></article><article><span>需要你处理</span><strong id="metric-attention">0</strong></article></div>
+          <section class="panel queue-panel" id="queue-panel"><div class="panel-heading"><div><h2>任务队列 <span id="task-count" class="count">0</span></h2><p id="queue-summary">无库存时静默等待，关键变化时通知。</p></div><div class="queue-tools"><span class="live-indicator"><i class="online-dot"></i>自动刷新</span><button id="toggle-queue" type="button" class="text-button" aria-controls="tasks" aria-expanded="true">收起</button></div></div><div id="tasks" class="tasks"></div></section>
+
+    </section>
+    <section id="settings" class="view hidden"><div class="page-heading"><div><span class="eyebrow">STAY CONNECTED</span><h1>通知设置</h1><p>站内消息始终开启。可同时发送到自己的 Webhook 和 AutoDL 微信。</p></div></div><section class="panel settings-panel"><form id="settings-form"><h2>Webhook</h2><label class="check-label"><input type="checkbox" name="webhookEnabled">启用 HTTPS Webhook</label><label>接收地址<input name="webhookUrl" type="text" placeholder="https://你的服务/notify" autocomplete="off"></label><label>Bearer Token（可选）<input name="webhookToken" type="password" autocomplete="new-password"></label><p class="hint">使用通用 JSON 格式，字段见 README。含签名或特殊消息格式的机器人需要你自己的转发服务。</p><div class="form-divider"><span>AutoDL 官方微信</span></div><label class="check-label"><input type="checkbox" name="wechatEnabled">启用 AutoDL 微信通知</label><label>开发者 Token<input name="wechatToken" type="password" autocomplete="new-password"></label><p class="hint">需先在 AutoDL 绑定微信，再在账号页面获取 Token。程序不会代你创建 Token 或绑定账号。</p><label class="check-label"><input type="checkbox" name="rememberCredentials" checked>在本机加密记住通知凭据</label><div id="notification-storage-hint" class="notice">未勾选时凭据仅在本次服务中使用。记住时由当前 Windows 用户保护；请勿分享 .runtime 目录。</div><button class="button primary" type="submit">保存通知设置</button></form></section></section>
+    <footer><span id="last-updated">等待首次连接</span></footer>
+  </main>
+  <div id="toast" role="status" aria-live="polite" class="toast hidden"></div>
+  <dialog id="task-dialog"><div class="dialog-top"><h2 id="detail-title">任务详情</h2><button id="close-dialog" class="icon-button" aria-label="关闭详情">×</button></div><div id="detail-content"></div></dialog>
+  <dialog id="task-conflict-dialog" aria-labelledby="conflict-title">
+    <div class="dialog-top"><h2 id="conflict-title">已有相同资源的任务</h2></div>
+    <p class="hint">当前填写的配置已保留。</p>
+    <div class="conflict-summary"><h3>原任务</h3><p id="conflict-old"></p><p id="conflict-error" class="error"></p></div>
+    <div class="conflict-summary"><h3>当前配置</h3><p id="conflict-current"></p></div>
+    <p id="conflict-help" class="notice" role="status"></p>
+    <div class="account-actions"><button id="conflict-close" type="button" class="button">返回修改配置</button><button id="conflict-view" type="button" class="button">查看原任务与日志</button><button id="continue-task" type="button" class="button primary" hidden>人工确认后继续创建</button><button id="replace-task" type="button" class="button primary" hidden>停止未提交旧任务并按当前配置重建</button></div>
+  </dialog>
+  <dialog id="logout-dialog" aria-labelledby="logout-title"><h2 id="logout-title">退出本项目的 AutoDL 登录</h2><p>将暂停真实监测任务、关闭专用浏览器并清除其中的登录资料。已创建的云端实例和数据盘会保留，仍可能计费。</p><p class="hint">只清除本项目本机登录，不撤销其他设备会话或平台 Token。恢复任务前需重新登录并核验。</p><label class="check-label"><input id="logout-clear-credentials" type="checkbox">同时清除已保存及本次运行的 余额 Token 和通知凭据</label><div class="account-actions"><button id="logout-cancel" type="button" class="button">取消</button><button id="confirm-logout" type="button" class="button primary">退出并清理本机登录</button></div></dialog>
+<template id="gpu-candidate-template">
+  <section class="candidate-card gpu-candidate">
+    <div class="candidate-card-header"><h4 class="candidate-title">候选配置</h4><button type="button" class="text-button danger candidate-remove">移除</button></div>
+    <div class="candidate-fields">
+      <label class="candidate-model-field">目标 GPU 型号<select class="candidate-model" required></select></label>
+      <label>GPU 数量<select class="candidate-count"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>10</option><option>12</option></select></label><label>额外扩容 <span class="unit">GB</span><input class="candidate-disk" type="number" min="0" max="100000" value="0" required></label>
+      <label class="candidate-custom-field hidden">其他 GPU 精确型号<input class="candidate-custom" maxlength="80" disabled></label>
+    </div>
+  </section>
+</template>
+</body>
+</html>
