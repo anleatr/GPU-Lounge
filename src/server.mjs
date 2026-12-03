@@ -133,8 +133,14 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       fail('LOGIN_CHECK_REQUIRED', '请先在“连接 AutoDL”中打开专用浏览器、完成登录并检查状态，显示“会话可用”后再操作', { status: 409 });
   }
   async function browserWork(work, { waitMs = 0 } = {}) {
-    // waitMs：允许等待引擎完成当前一轮检查（镜像菜单在单独标签页读取，可与监测任务交替进行）。
-    for (const deadline = Date.now() + waitMs; engine.busy && !engine.stopping && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 50));
+    if (engine.busy && waitMs > 0) {
+      // 用户已在等待页面时，下一轮自动检查先让出浏览器。
+      engine.waitingBrowserRequests++;
+      try {
+        const deadline = Date.now() + waitMs;
+        while (engine.busy && !engine.stopping && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+      } finally { engine.waitingBrowserRequests--; }
+    }
     if(engine.busy || engine.stopping) fail('BUSY','正在执行页面操作，请稍后重试；如持续忙碌，请先暂停真实任务',{status:409});
     engine.busy=true;
     try { return await work(); } finally { engine.busy=false; }
@@ -192,7 +198,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       if(url.pathname.startsWith('/api/')) {
         if(req.headers['x-local-token'] !== token) fail('TOKEN','本地访问令牌无效，请重新加载页面',{status:403});
         if(req.method === 'GET' && url.pathname === '/api/state') return json(res,200,{...store.publicState(),
-          browser:{status:adapters.autodl.lastStatus || '会话不可用',busy:engine.busy,
+          browser:{status:adapters.autodl.lastStatus || '会话不可用',busy:engine.busy,workingTaskId:engine.workingTask?.id ?? null,
             session:adapters.autodl.sessionStatus?.() || {state:'unavailable',label:'会话不可用',message:'请打开专用浏览器并核验登录',checkedAt:null,browserOpen:false}},
           autodlInstances: adapters.autodl.sessionStatus?.()?.state === 'ready' ? instanceSync : {instances:[],checkedAt:null,error:null},
           wallet:wallet.publicState(),credentialStorage:store.secretStorage.publicState(),regions:REGIONS,gpuCatalog:normalizeGpuCatalog(store.data.gpuCatalog),server:serverState(),now:Date.now()});
@@ -243,7 +249,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         if(url.pathname === '/api/pricing/preview') {
           const config=normalizeConfig({...data,action:'observe',paidConsent:false});
           const work=async()=>{pricePreview=null;requireSession();pricePreview=await previewPricing(adapters.autodl,config);return pricePreview;};
-          return json(res,200,await browserWork(work));
+          return json(res,200,await browserWork(work,{waitMs:engine.workingTask ? imageBusyWaitMs : 0}));
         }
         if(url.pathname === '/api/browser/logout') {
           if(data.clearCredentials!==undefined && typeof data.clearCredentials!=='boolean')fail('CONFIG','清除凭据选项必须为布尔值');
@@ -262,7 +268,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           return json(res,200,result);
         }
         if(url.pathname === '/api/autodl/instances') {
-          await browserWork(()=>readInstances());
+          await browserWork(()=>readInstances(),{waitMs:engine.workingTask ? imageBusyWaitMs : 0});
           return json(res,200,instanceSync);
         }
         if(url.pathname === '/api/tasks') {
@@ -275,7 +281,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           const confirmedTask = () => {
             if (!completesId) return null;
             const old = store.get(completesId);
-            if (old.state === 'completed' || old.updatedAt !== data.expectedUpdatedAt || !sameTaskResource(old,config))
+            if (old.deletedAt || old.state === 'completed' || old.updatedAt !== data.expectedUpdatedAt || !sameTaskResource(old,config))
               fail('TASK_CHANGED','原任务已变化，请查看最新状态后重新确认',{status:409});
             return old;
           };
@@ -336,11 +342,11 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           if (task.deletedAt && matched[2] !== 'delete') fail('NOT_FOUND','任务已删除',{status:404});
           if(matched[2] === 'delete') {
             if (data.confirmed !== true || !Number.isFinite(data.expectedUpdatedAt)) fail('CONFIRM','请确认删除任务',{status:400});
-            await browserWork(() => {
-              if(task.deletedAt) return;
+            if (!task.deletedAt) {
+              if (engine.workingTask === task || engine.stopping) fail('BUSY','此任务正在执行一轮操作，请等本轮结束后再删除',{status:409});
               if(task.updatedAt !== data.expectedUpdatedAt) fail('TASK_CHANGED','任务状态已变化，请刷新后再删除',{status:409});
               store.deleteTask(task);
-            });
+            }
           }
           else if(matched[2] === 'complete') {
             if (data.confirmed !== true || !Number.isFinite(data.expectedUpdatedAt)) fail('CONFIRM','请明确确认手动完成任务',{status:400});

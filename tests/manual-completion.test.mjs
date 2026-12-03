@@ -7,6 +7,7 @@ import {createApplication} from '../src/server.mjs';
 import {Store} from '../src/store.mjs';
 import {SyntheticAdapter} from './fixtures/synthetic-adapter.mjs';
 import {configInput,testConfig} from './fixtures/config.mjs';
+import {gate} from './helpers.mjs';
 
 async function fixture(t) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'manual-completion-'));
@@ -19,7 +20,8 @@ async function fixture(t) {
   app.store.patch(old,{state:'cancelled',operation,lastError:'结果不明'});
   const request=(url,data)=>fetch(base+url,{method:'POST',headers:{'X-Local-Token':app.token,'Content-Type':'application/json'},body:JSON.stringify(data)});
   t.after(async()=>{await app.close();const target=path.resolve(dir);assert.equal(path.dirname(target),path.resolve(os.tmpdir()));assert.ok(path.basename(target).startsWith('manual-completion-'));fs.rmSync(target,{recursive:true,force:true});});
-  return {app,old,operation,dir,request,continuation:()=>configInput({completeTaskId:old.id,confirmed:true,expectedUpdatedAt:old.updatedAt})};
+  return {app,old,operation,dir,request,state:async()=> (await fetch(base+'/api/state',{headers:{'X-Local-Token':app.token}})).json(),
+    continuation:()=>configInput({completeTaskId:old.id,confirmed:true,expectedUpdatedAt:old.updatedAt})};
 }
 test('手动完成须明确确认、拒绝忙碌和过期状态，完成后保留原提交及日志',async t=>{
   const f=await fixture(t),url='/api/tasks/'+f.old.id+'/complete';
@@ -92,9 +94,33 @@ test('删除无提交任务会停止后续检查，保存失败时原任务仍�
   const save=f.app.store.save.bind(f.app.store);f.app.store.save=()=>{throw Error('synthetic-save-failure')};
   assert.equal((await f.request(url,input)).status,500);
   assert.equal(f.old.state,'watching');assert.equal(f.old.deletedAt,undefined);assert.equal(f.app.store.publicState().tasks.length,1);
-  f.app.store.save=save;f.app.engine.busy=true;
-  assert.equal((await f.request(url,input)).status,409);f.app.engine.busy=false;
+  f.app.store.save=save;
   assert.equal((await f.request(url,input)).status,200);assert.equal(f.old.state,'cancelled');
   f.app.engine.recover();assert.equal(f.old.state,'cancelled');
   assert.equal((await f.request('/api/tasks',configInput())).status,201);
+});
+
+test('正在检查一个任务时，其他任务可完成或删除，当前任务仍受保护',async t=>{
+  const f=await fixture(t);
+  const running=f.app.store.create(testConfig()), removed=f.app.store.create(testConfig());
+  f.app.store.patch(removed,{state:'paused'});
+  const entered=gate(), release=gate();
+  f.app.adapters.autodl.probe=async()=>{entered.resolve();await release.promise;return {hosts:[]};};
+  const tick=f.app.engine.tick();
+  const action=(task,command,version=task.updatedAt)=>f.request('/api/tasks/'+task.id+'/'+command,{confirmed:true,expectedUpdatedAt:version});
+  try {
+    await entered.promise;
+    assert.equal((await f.state()).browser.workingTaskId,running.id);
+    for(const command of ['delete','complete'])assert.equal((await (await action(running,command)).json()).error,'BUSY');
+    assert.equal((await (await action(removed,'delete',0)).json()).error,'TASK_CHANGED');
+    assert.equal((await action(f.old,'complete')).status,200);
+    assert.equal((await action(removed,'delete')).status,200);
+    const state=await f.state();
+    assert.equal(state.browser.busy,true);
+    assert.equal(state.browser.workingTaskId,running.id);
+    assert.equal(state.tasks.find(t=>t.id===f.old.id).state,'completed');
+    assert.ok(!state.tasks.some(t=>t.id===removed.id));
+  } finally {release.resolve();await tick;}
+  assert.equal((await f.state()).browser.workingTaskId,null);
+  assert.equal(running.state,'watching');
 });

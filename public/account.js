@@ -1,5 +1,5 @@
 'use strict';
-let accountBusy = null, instanceSignature = null, sourceLocked = false, manualResource = null, appliedSource = null;
+let accountBusy = null, walletBusy = false, instanceSignature = null, sourceLocked = false, manualResource = null, appliedSource = null;
 let pricingSnapshot = null, pricingFormSignature = null, pricingError = '', pricingRevision = 0, walletSettingsLoaded = false;
 function currentPricingSignature() {
   const c=taskPayload();
@@ -29,14 +29,17 @@ function renderPricing() {
   // 只突出单卡每小时；读到完整配置报价后，下方一行再写配置总价（多卡时注明卡数）与磁盘日费。
   $('#price-unit').textContent=unit;$('#price-hourly').textContent=money(quote?.hourly);$('#price-storage').textContent=money(quote?.storageDaily);
   $('#price-cards').textContent=quote&&quote.gpuCount>1?'（'+quote.gpuCount+' 卡）':'';$('#price-detail').hidden=!quote;
-  $('#price-status').textContent=accountBusy==='pricing'?'正在读取报价…':pricingError?'读取失败：'+pricingError:expired?'报价已过期，请重新读取。':quote?'已读取 '+quote.region+' 报价。':snapshot?pricingWaitMessage(snapshot):'选择配置后查询报价。';
+  $('#price-status').textContent=accountBusy==='pricing'?(appState.browser?.workingTaskId?'正在等待本轮监测结束后读取报价…':'正在读取报价…'):pricingError?'读取失败：'+pricingError:expired?'报价已过期，请重新读取。':quote?'已读取 '+quote.region+' 报价。':snapshot?pricingWaitMessage(snapshot):'选择配置后查询报价。';
   $('#price-source').textContent=snapshot?snapshot.source+' · '+time(snapshot.checkedAt,true):'尚未读取';
   const button=$('#refresh-pricing');
-  button.disabled=!!accountBusy||!!browserAction||(!accountReady()||!!appState.browser?.busy);
+  button.disabled=accountPageBusy()||!accountReady();
   button.textContent=accountBusy==='pricing'?'读取中…':$('.gpu-candidate')?'读取第 1 项官方报价':'读取 AutoDL 官方报价';
 }
 const money = n => Number.isFinite(n) ? '¥' + n.toFixed(3) : '—';
 function accountReady() { return appState.browser?.session?.state === 'ready' && appState.browser.session.browserOpen; }
+function accountPageBusy() {
+  return !!accountBusy || !!browserAction || (appState.browser?.busy && !appState.browser.workingTaskId);
+}
 function pickedSource() { return appState.autodlInstances?.instances?.find(i => i.id === $('#task-form').elements.sourceId.value); }
 function rememberAccountResource() {
   const form=$('#task-form');
@@ -98,8 +101,7 @@ function renderAccount() {
     $('#account-instances').innerHTML=rows.length?rows.map(i=>'<article class="instance-row"><div><strong>'+esc(i.gpuModel||'型号待核对')+' × '+esc(i.gpuCount??'?')+'</strong><span>'+esc(i.region||'地区待核对')+' · '+esc(i.status)+'</span><small>'+esc(i.id)+'</small>'+(i.reason?'<small class="instance-reason">'+esc(i.reason)+'</small>':'')+'</div><button type="button" class="button small" data-source="'+esc(i.id)+'"'+(!i.cloneable||sync.error||!accountReady()?' disabled':'')+'>用作克隆源</button></article>').join(''):'<p class="hint">'+(sync.checkedAt?'当前账号没有实例。':'尚未同步实例')+'</p>';
   }
   $('#instances-status').textContent=sync.error?'同步失败：'+sync.error:sync.checkedAt?'最近同步 '+time(sync.checkedAt,true)+' · '+rows.length+' 个实例':'尚未同步';
-  const busy=!!accountBusy||!!appState.browser?.busy||!!browserAction;
-  $('#sync-instances').disabled=busy||!accountReady();
+  $('#sync-instances').disabled=accountPageBusy()||!accountReady();
   $('#sync-instances').textContent=accountBusy==='instances'?'正在同步…':'同步实例';
   const wallet=appState.wallet||{},s=wallet.snapshot;
   $('#wallet-balance').textContent=money(s?.balance);$('#wallet-vouchers').textContent=money(s?.vouchers);
@@ -110,16 +112,22 @@ function renderAccount() {
   wf.elements.token.placeholder=wallet.configured?'已配置，留空保留；填写可替换':'从 AutoDL 控制台 · 设置获取';
   $('#wallet-key-status').textContent=(wallet.configured?(wallet.rememberToken?'已保存':'本次有效'):'未配置');
   if(storage){for(const form of [wf,$('#settings-form')]){const field=form.elements.rememberToken||form.elements.rememberCredentials;field.disabled=!storage.available;if(!storage.available)field.checked=false;}}
-  $('#refresh-wallet').disabled=!!accountBusy||!wallet.configured;$('#clear-wallet').disabled=!!accountBusy||!wallet.configured;
-  $('#check-budget').disabled=!!accountBusy||!wallet.configured||!currentQuote();
+  $('#refresh-wallet').disabled=walletBusy||!wallet.configured;$('#clear-wallet').disabled=walletBusy||!wallet.configured;
+  $('#check-budget').disabled=walletBusy||!wallet.configured||!currentQuote();
   $('#check-budget').title=!wallet.configured?'请先连接余额 Token':!currentQuote()?'暂无完整报价，可先启用监测；找到资源后自动核对余额':'';
-  $('#wallet-form button[type=submit]').disabled=!!accountBusy;
+  $('#wallet-form button[type=submit]').disabled=walletBusy;
   updateAccountForm();
 }
 async function accountCommand(action,work) {
-  if(accountBusy)return;accountBusy=action;renderAccount();
+  const usesWallet=action==='wallet'||action==='budget';
+  if(usesWallet ? walletBusy : accountBusy)return;
+  if(usesWallet)walletBusy=true;else accountBusy=action;
+  renderAccount();
   try{await work();}catch(error){toast(error.message,true);}
-  finally{accountBusy=null;await refresh();renderAccount();}
+  finally{
+    if(usesWallet)walletBusy=false;else accountBusy=null;
+    renderAccount();await refresh();
+  }
 }
 async function syncAccountInstances() {
   await accountCommand('instances',async()=>{const result=await api('/api/autodl/instances',{});appState.autodlInstances=result;renderAccount();toast('已同步 '+result.instances.length+' 个 AutoDL 实例');});
@@ -163,7 +171,7 @@ window.addEventListener('appstatechange', () => {
   if (!wallet?.configured) { walletNextRefreshAt = 0; return; }
   if (wallet.snapshot && !wallet.lastError)
     walletNextRefreshAt = Math.max(walletNextRefreshAt, wallet.snapshot.checkedAt + WALLET_REFRESH_MS);
-  if (Date.now() < walletNextRefreshAt || accountBusy || wallet.status === 'refreshing') return;
+  if (Date.now() < walletNextRefreshAt || walletBusy || wallet.status === 'refreshing') return;
   walletNextRefreshAt = Date.now() + WALLET_REFRESH_MS;
   void accountCommand('wallet', async () => {
     const result = await api('/api/wallet/refresh', {});

@@ -21,7 +21,7 @@ const MULTI_CARD_MIN_MILLI = 10001;
 export class Engine {
   constructor(store, adapters, notifier, { clock = () => Date.now(), random = Math.random, wallet = null } = {}) {
     this.wallet = wallet; this.store = store; this.adapters = adapters; this.notifier = notifier; this.clock = clock; this.random = random;
-    this.busy = false; this.workingTask = null; this.timer = null; this.stopping = false;
+    this.busy = false; this.waitingBrowserRequests = 0; this.workingTask = null; this.timer = null; this.stopping = false;
     // 适配器对账时排除别的任务已绑定的实例，避免把别的任务新建的实例当成本任务的。
     for (const adapter of Object.values(adapters || {})) if (adapter && typeof adapter === 'object') adapter.claimedIds = t => this.claimedIds(t);
     this.recover();
@@ -125,7 +125,7 @@ export class Engine {
     return true;
   }
   async tick() {
-    if (this.busy || this.stopping) return;
+    if (this.busy || this.waitingBrowserRequests || this.stopping) return;
     this.busy = true;
     try {
       const browser = this.adapters.autodl;

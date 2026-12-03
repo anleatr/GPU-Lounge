@@ -7,11 +7,12 @@ const time = (n, full=false) => n ? new Date(n).toLocaleString('zh-CN', full ? {
 const STATES = {queued:'等待首次检查',watching:'监测库存',preparing:'核对配置',submitting:'提交中',verifying:'验证实例与数据',reconciling:'等待绑定核对',paused:'已暂停',found:'已找到资源',completed:'已完成',attention:'需要处理',expired:'监测已到期',cancelled:'已停止'};
 const scanLabel = c => c.scanScope==='first-page'?`首页优先，约每 ${c.fullScanSeconds}s 完整翻页`:'每轮完整翻页';
 const ACTIVE = ['queued','watching','preparing','submitting','verifying'];
-let appState = {tasks:[],notifications:[],settings:{}}, currentMode='create', detailId=null, initialSettings=false, seenNotifications=null, toastTimer=null, fetching=false, browserAction=null, modelCatalogSignature=null;
+let appState = {tasks:[],notifications:[],settings:{}}, currentMode='create', detailId=null, initialSettings=false, seenNotifications=null, toastTimer=null, browserAction=null, modelCatalogSignature=null;
+let refreshInFlight = null, refreshRequested = false;
 const CUSTOM_GPU_MODEL = '__custom__';
 let pendingConflict = null, conflictBusy = false;
-async function api(url, data) {
-  const response=await fetch(url,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':token,...(data===undefined?{}:{'Content-Type':'application/json'})},...(data===undefined?{}:{body:JSON.stringify(data)})});
+async function api(url, data, signal) {
+  const response=await fetch(url,{method:data===undefined?'GET':'POST',signal,headers:{'X-Local-Token':token,...(data===undefined?{}:{'Content-Type':'application/json'})},...(data===undefined?{}:{body:JSON.stringify(data)})});
   const result=await response.json();
   if(!response.ok){
     const missingInterface=response.status===404&&result.error==='NOT_FOUND'&&result.message==='接口不存在';
@@ -222,42 +223,53 @@ function renderTasks(){
   $('#metric-done').textContent=tasks.filter(t=>t.state==='completed').length;
   $('#metric-attention').textContent=tasks.filter(t=>['attention','reconciling'].includes(t.state)).length;
   $('#task-count').textContent=tasks.length;
-  const html=tasks.length?tasks.map(t=>{
-    const c=t.config,progress=t.state==='completed'?'已完成':(t.lastError || t.balanceLow?.message || t.lastProgress || t.lastScan?.summary || '等待资源检查');
-    return `<article class="task-card" data-task-id="${esc(t.id)}" data-active="${ACTIVE.includes(t.state)}"><div class="task-top"><h3 title="${esc(c.name)}">${esc(c.name)}</h3>${badge(t.state)}</div><div class="task-meta"><span>${c.mode==='clone'?'迁移克隆':'新建实例'}</span><span>${esc(t.operation?.resource ? resourceText(t.operation.resource) : candidateText(c))}</span><span>${esc(c.regions.join(' / '))}</span><span>${esc(taskCuda(t))}</span></div><div class="task-progress${t.lastError||t.balanceLow?' error':''}">${esc(progress)}</div><div class="task-bottom"><small>检查 ${t.attempts} 次 · ${c.pollSeconds}s 间隔 · ${esc(scanLabel(c))}<br>${t.result?.id?`实例 ${esc(t.result.id)}`:`更新于 ${time(t.updatedAt)}`}</small><div class="task-buttons">${ACTIVE.includes(t.state)?`<button class="text-button" data-command="pause" data-id="${t.id}">暂停</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="text-button" data-command="resume" data-id="${t.id}">恢复</button>`:''}<button class="text-button" data-detail="${t.id}">详情与日志 ↗</button>${t.state!=='completed'?`<button class="text-button" data-command="complete" data-id="${t.id}">已完成</button>`:''}<button class="text-button danger" data-command="delete" data-id="${t.id}">删除</button></div></div></article>`;
-  }).join(''):`<div class="empty"><div class="empty-icon">◫</div><h3>第一张 GPU，从这里等起</h3><p>配置一个新建或迁移任务。<br>先连接 AutoDL，再建立仅监测或自动执行任务。</p></div>`;
-  replaceKeeping($('#tasks'),html);
-  renderQueueToggle();
-}
-// 保留已有任务卡片及未变化的内容，让页面滚动锚点和操作按钮保持稳定。
-function replaceKeeping(node, html) {
-  if (node.dataset.html === html) return;
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  const incoming = [...template.content.children];
-  if (!incoming[0]?.dataset.taskId) {
-    node.replaceChildren(template.content);
+  const list = $('#tasks');
+  if (!tasks.length) {
+    if (!list.firstElementChild?.classList.contains('empty')) list.innerHTML = EMPTY_TASK_LIST;
   } else {
-    const oldCards = new Map([...node.querySelectorAll(':scope > [data-task-id]')].map(card => [card.dataset.taskId, card]));
-    node.querySelector(':scope > .empty')?.remove();
-    let cursor = node.firstElementChild;
-    for (const next of incoming) {
-      let card = oldCards.get(next.dataset.taskId);
-      if (card) {
-        oldCards.delete(next.dataset.taskId);
-        card.dataset.active = next.dataset.active;
-        for (const selector of ['.task-top h3', '.task-top .badge', '.task-meta', '.task-progress', '.task-bottom small', '.task-buttons']) {
-          const current = card.querySelector(selector), updated = next.querySelector(selector);
-          if (current.innerHTML !== updated.innerHTML) current.innerHTML = updated.innerHTML;
-          if (current.className !== updated.className) current.className = updated.className;
-        }
-      } else card = next;
-      if (card !== cursor) node.insertBefore(card, cursor);
+    const ids = new Set(tasks.map(task => task.id));
+    const existing = new Map();
+    for (const card of [...list.children]) {
+      if (ids.has(card.dataset.taskId)) existing.set(card.dataset.taskId, card);
+      else card.remove();
+    }
+    let cursor = list.firstElementChild;
+    for (const task of tasks) {
+      const card = renderTaskCard(task, existing.get(task.id));
+      if (card !== cursor) list.insertBefore(card, cursor);
       cursor = card.nextElementSibling;
     }
-    for (const card of oldCards.values()) card.remove();
   }
-  node.dataset.html = html;
+  renderQueueToggle();
+}
+const EMPTY_TASK_LIST = `<div class="empty"><div class="empty-icon">◫</div><h3>第一张 GPU，从这里等起</h3><p>配置一个新建或迁移任务。<br>先连接 AutoDL，再建立仅监测或自动执行任务。</p></div>`;
+const cardMarkup = new WeakMap();
+function taskCardHtml(t) {
+  const c=t.config,progress=t.state==='completed'?'已完成':(t.lastError || t.balanceLow?.message || t.lastProgress || t.lastScan?.summary || '等待资源检查');
+  const busy = appState.browser?.workingTaskId === t.id
+    ? ' disabled title="此任务正在执行本轮操作，结束后可操作"'
+    : '';
+  return `<article class="task-card" data-task-id="${esc(t.id)}" data-active="${ACTIVE.includes(t.state)}"><div class="task-top"><h3 title="${esc(c.name)}">${esc(c.name)}</h3>${badge(t.state)}</div><div class="task-meta"><span>${c.mode==='clone'?'迁移克隆':'新建实例'}</span><span>${esc(t.operation?.resource ? resourceText(t.operation.resource) : candidateText(c))}</span><span>${esc(c.regions.join(' / '))}</span><span>${esc(taskCuda(t))}</span></div><div class="task-progress${t.lastError||t.balanceLow?' error':''}">${esc(progress)}</div><div class="task-bottom"><small>检查 ${t.attempts} 次 · ${c.pollSeconds}s 间隔 · ${esc(scanLabel(c))}<br>${t.result?.id?`实例 ${esc(t.result.id)}`:`更新于 ${time(t.updatedAt)}`}</small><div class="task-buttons">${ACTIVE.includes(t.state)?`<button class="text-button" data-command="pause" data-id="${t.id}">暂停</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="text-button" data-command="resume" data-id="${t.id}">恢复</button>`:''}<button class="text-button" data-detail="${t.id}">详情与日志 ↗</button>${t.state!=='completed'?`<button class="text-button" data-command="complete" data-id="${t.id}"${busy}>已完成</button>`:''}<button class="text-button danger" data-command="delete" data-id="${t.id}"${busy}>删除</button></div></div></article>`;
+}
+// 每次轮询只解析发生变化的卡片，保留其他任务上正在点击的按钮和滚动锚点。
+function renderTaskCard(task, card) {
+  const html = taskCardHtml(task);
+  if (card && cardMarkup.get(card) === html) return card;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const next = template.content.firstElementChild;
+  if (card) {
+    card.dataset.active = next.dataset.active;
+    for (const selector of ['.task-top h3', '.task-top .badge', '.task-meta', '.task-progress', '.task-bottom small', '.task-buttons']) {
+      const current = card.querySelector(selector), updated = next.querySelector(selector);
+      if (current.innerHTML !== updated.innerHTML) current.innerHTML = updated.innerHTML;
+      if (current.className !== updated.className) current.className = updated.className;
+    }
+  } else {
+    card = next;
+  }
+  cardMarkup.set(card, html);
+  return card;
 }
 let queueCollapsed=(()=>{try{return localStorage.getItem('queueCollapsed')==='1';}catch{return false;}})();
 function renderQueueToggle(){
@@ -294,16 +306,31 @@ function renderDetail(){
 }
 // 打开另一个任务的详情时从头显示。
 function openDetail(id){detailId=id;$('#detail-content').dataset.html='';$('#detail-content').innerHTML='';renderDetail();$('#task-dialog').showModal();}
-async function refresh(){
-  if(fetching)return;fetching=true;
-  try{const previousCatalog=appState.gpuCatalog;appState=await api('/api/state');
+async function readState(){
+  try{const next=await api('/api/state',undefined,AbortSignal.timeout(10000));
+    if(refreshRequested)return;
+    const previousCatalog=appState.gpuCatalog;appState=next;
     // 同步刚完成时，同步前发出的轮询结果可能更旧；保留较新的型号目录。
     if(previousCatalog&&!(appState.gpuCatalog?.checkedAt>=previousCatalog.checkedAt))appState.gpuCatalog=previousCatalog;
     $('#connection').textContent='已连接';$('#last-updated').textContent='最后同步 '+time(appState.now);renderServer();renderModelCatalog();renderBrowser();
-    renderTasks();notifyDesktop();if(detailId&&$('#task-dialog').open)renderDetail();
+    if(!$('#queue').classList.contains('hidden'))renderTasks();
+    notifyDesktop();if(detailId&&$('#task-dialog').open)renderDetail();
     if(!initialSettings){initialSettings=true;const form=$('#settings-form');for(const key of Object.keys(appState.settings)){if(form.elements[key]){if(form.elements[key].type==='checkbox')form.elements[key].checked=appState.settings[key];else form.elements[key].value=appState.settings[key];}}}
     window.dispatchEvent(new Event('appstatechange'));
-  }catch(e){$('#connection').textContent='已断开';$('#last-updated').textContent='服务未连接，监测可能已经停止';}finally{fetching=false;}
+  }catch(e){if(!refreshRequested){$('#connection').textContent='已断开';$('#last-updated').textContent='服务未连接，监测可能已经停止';}}
+}
+function refresh({background=false}={}){
+  if(refreshInFlight){
+    if(!background)refreshRequested=true;
+    return refreshInFlight;
+  }
+  // 操作成功时若已有较旧的轮询在途，丢弃其响应，随即读取操作后的状态。
+  refreshInFlight=(async()=>{
+    try{
+      do{refreshRequested=false;await readState();}while(refreshRequested);
+    }finally{refreshInFlight=null;}
+  })();
+  return refreshInFlight;
 }
 async function perform(command,id,data={}){
   if(command==='delete') {
@@ -321,7 +348,11 @@ async function perform(command,id,data={}){
   if(command==='recheck'){if(!confirm('将只读重新读取 AutoDL 实例列表。没有新增实例时清除此次提交记录；有新增实例时保留记录，请核对后绑定。继续？'))return;data.confirmed=true;}
   try{const result=await api(`/api/tasks/${id}/${command}`,data);
     toast(command==='attach'?'目标实例已绑定':command==='recheck'?(result.result?.cleared?'核对完成：没有新增实例，已清除此次提交记录':'实例列表有提交前没有的实例 '+(result.result?.extra||[]).map(i=>i.id).slice(0,3).join('、')+'，请核对后绑定'):'任务已更新',command==='recheck'&&!result.result?.cleared);
-    await refresh();}catch(e){toast(e.message,true);}
+    await refresh();
+  } catch(e) {
+    toast(e.message,true);
+    if (e.code === 'TASK_CHANGED' || e.code === 'BUSY') await refresh();
+  }
 }
 if (window.desktopStorage) {
   const storageButton = $('#data-storage');
@@ -465,7 +496,7 @@ $('#confirm-logout').addEventListener('click',async()=>{const button=$('#confirm
 $('#settings-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.target,data=Object.fromEntries(new FormData(form));data.rememberCredentials=form.elements.rememberCredentials.checked;data.webhookEnabled=form.elements.webhookEnabled.checked;data.wechatEnabled=form.elements.wechatEnabled.checked;try{const result=await api('/api/notifications/settings',data);initialSettings=false;toast(result.message);await refresh();}catch(error){toast(error.message,true);}});
 $('#desktop-notify').addEventListener('click',async()=>{if(!('Notification'in window)){toast('当前浏览器不支持桌面通知，请配置微信或 Webhook',true);return;}const result=await Notification.requestPermission();toast(result==='granted'?'桌面提醒已开启，请保持本页面打开':'未启用桌面通知，站内消息仍会保留');});
 function tickClock(){$('#clock').textContent=new Date().toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}
-regions();updateForm();renderBrowser();tickClock();void refresh();setInterval(()=>void refresh(),2000);setInterval(tickClock,30000);
+regions();updateForm();renderBrowser();tickClock();void refresh();setInterval(()=>void refresh({background:true}),2000);setInterval(tickClock,30000);
 
 $('#go-account').addEventListener('click',focusLogin);
 
@@ -474,6 +505,7 @@ $('#task-form').addEventListener('invalid', event => {
 }, true);
 
 document.querySelector('[data-view=queue]').addEventListener('click', () => {
+  renderTasks();
   window.scrollTo({top:0,left:0,behavior:'instant'});
 });
 

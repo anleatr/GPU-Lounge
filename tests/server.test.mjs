@@ -11,6 +11,7 @@ import { createApplication, inspectRunningBackend, describeRunningBackend, stopR
 import { normalizeConfig } from '../src/config.mjs';
 import { SyntheticAdapter } from './fixtures/synthetic-adapter.mjs';
 import { seedGpuCatalog } from './fixtures/gpu-catalog.mjs';
+import { gate } from './helpers.mjs';
 async function localApp(t, unusedOptions = {}, options = {}) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'autodl-http-isolated-'));
   // 真实账号适配器也是内存合成会话，不能连接平台或产生费用。
@@ -145,6 +146,34 @@ test('同步 AutoDL 型号需要可用会话；页面忙时等待后返回忙碌
   f.app.engine.busy=true;
   try { assert.equal((await f.request('/api/autodl/gpus',{})).status,409); } finally { f.app.engine.busy=false; }
   assert.equal((await f.request('/api/autodl/gpus',{})).status,200);
+});
+test('资源监测期间的报价和实例同步等待当前轮结束，先于下一轮自动检查执行', async t => {
+  const f = await localApp(t), {engine,store,adapters} = f.app;
+  const task = store.create(normalizeConfig(configInput()));
+  const entered = gate(), release = gate(), calls = [];
+  adapters.autodl.probe = async current => {
+    calls.push(current.id);
+    if (current.id === task.id) { entered.resolve(); await release.promise; }
+    return {hosts:[]};
+  };
+  adapters.autodl.instances = async () => { calls.push('instances'); return []; };
+  const tick = engine.tick();
+  await entered.promise;
+  const requests = Promise.all([f.request('/api/pricing/preview',configInput()),f.request('/api/autodl/instances',{})]);
+  try {
+    const deadline = Date.now() + 3000;
+    while (engine.waitingBrowserRequests < 2 && Date.now() < deadline) await new Promise(resolve=>setTimeout(resolve,5));
+    assert.equal(engine.waitingBrowserRequests,2);
+    assert.deepEqual(calls,[task.id]);
+    release.resolve(); await tick;
+    task.nextCheckAt = 0;
+    await engine.tick();
+    assert.deepEqual(calls,[task.id]);
+    assert.deepEqual((await requests).map(res=>res.status),[200,200]);
+    assert.deepEqual(calls.slice(1).sort(),['instances','price-preview']);
+    await engine.tick();
+    assert.equal(calls.at(-1),task.id);
+  } finally { release.resolve(); await tick; await requests; }
 });
 test('HTTP 缺少或填写无效型号时不会创建默认 4090 任务', async t => {
   const f=await localApp(t);

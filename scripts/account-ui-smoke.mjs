@@ -11,13 +11,38 @@ import { seedGpuCatalog } from '../tests/fixtures/gpu-catalog.mjs';
 import { AutoDLBrowserAdapter } from '../src/adapters/autodl.mjs';
 import { normalizeConfig } from '../src/config.mjs';
 import { cloneDialogHtml } from '../tests/fixtures/clone-dialog.mjs';
-// 临时运行目录、停止的引擎、合成会话/余额及本地DOM；禁止一切非本地请求。
+import { gate } from '../tests/helpers.mjs';
+// 临时运行目录，使用合成扫描、会话和余额；禁止非本地请求。
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'autodl-account-ui-isolated-'));
 const TOKEN='synthetic-ui-wallet-token-not-real';
 const source={id:'syntheticsource-abcdef12',region:'北京B区',gpuModel:'A100 80GB',gpuCount:2,stopped:true,running:false};
 const errors=[],blocked=[],posts=[];let app,browser,calls=0,walletCalls=0,assets=3500,rows=[source,{...source,id:'syntheticrunning-abcdef12',running:true,stopped:false},{...source,id:'syntheticunknown-abcdef12',gpuModel:''}],forbiddenCalls=0;
 const forbidden=async()=>{forbiddenCalls++;throw Error('账户测试不允许真实登录、提交、通知或模型请求');};
+async function checkMonitorDuringScan(page,app,adapter,task) {
+ const entered=gate(),release=gate(),probe=adapter.probe.bind(adapter);
+ adapter.probe=async item=>{
+   if(item.id!==task.id)return probe(item);
+   entered.resolve();await release.promise;
+   return {hosts:[]};
+ };
+ const tick=app.engine.tick();
+ try {
+   await Promise.race([entered.promise,tick.then(()=>{throw Error('合成任务未进入扫描');})]);
+   await page.evaluate(()=>refresh());
+   assert.equal(await page.evaluate(()=>appState.browser.workingTaskId),task.id);
+   await page.locator('#refresh-pricing').click({timeout:3000});
+   assert.match(await page.locator('#price-status').textContent(),/等待本轮监测/);
+   await page.locator('#add-gpu-candidate').click();
+   assert.equal(await page.locator('.gpu-candidate').count(),1);
+   await page.locator('.gpu-candidate .candidate-remove').click();
+   assert.equal(await page.locator('.gpu-candidate').count(),0);
+ }finally{
+   release.resolve();await tick;adapter.probe=probe;
+ }
+ await page.waitForFunction(()=>!document.querySelector('#refresh-pricing').disabled&&document.querySelector('#price-status').textContent.includes('已读取'));
+ assert.equal(await page.locator('#price-hourly').textContent(),'¥3.960');
+}
 try {
  const autodl=Object.assign(new SyntheticAdapter(),{imageOptions:syntheticImageOptions,sessionStatus:()=>({state:'ready',browserOpen:true,label:'会话可用',message:'仅合成会话',checkedAt:1}),instances:async()=>{calls++;return rows;},login:forbidden,checkLogin:forbidden,logout:async()=>({message:'已退出合成会话'}),submit:forbidden,reconcile:forbidden});
  app=createApplication({runtimeDir:dir,startEngine:false,adapters:{autodl},aiOptions:{fetchImpl:forbidden},walletOptions:{fetchImpl:async()=>{walletCalls++;return new Response(JSON.stringify({code:'Success',data:{assets,voucher_balance:50000}}));}}});
@@ -39,6 +64,27 @@ try {
  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(new URL(r.url()).pathname==='/api/tasks'&&r.method()==='POST')posts.push(r.postDataJSON());});
  await page.goto(base);await page.waitForFunction(()=>document.querySelector('#connection').textContent==='已连接');
  await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);
+ // 操作后刷新与在途轮询交错时，页面只发布新状态，并合并同时到达的刷新。
+ const applied=await page.evaluate(async()=>{
+   await refresh();
+   const originalFetch=window.fetch,states=[];
+   let reads=0;
+   const record=()=>states.push(appState.now);
+   window.addEventListener('appstatechange',record);
+   window.fetch=async(url,options)=>{
+     const response=await originalFetch(url,options);
+     if(url!=='/api/state')return response;
+     const state=await response.json();state.now=++reads;
+     return Response.json(state);
+   };
+   try{
+     await Promise.all([refresh({background:true}),refresh(),refresh()]);
+     return {states,reads,hiddenQueueChildren:document.querySelector('#tasks').childElementCount};
+   }finally{
+     window.fetch=originalFetch;window.removeEventListener('appstatechange',record);await refresh();
+   }
+ });
+ assert.deepEqual(applied,{states:[2],reads:2,hiddenQueueChildren:0});
  const form=page.locator('#task-form'),field=name=>form.locator('[name='+name+']');
  assert.equal(await field('copyDataDisk').isChecked(),true);assert.equal(calls,0);assert.equal(walletCalls,0);
  await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await field('gpuModel').selectOption('L20');await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await field('gpuCount').selectOption('1');await form.locator('[name=region][value="重庆A区"]').check();
@@ -76,6 +122,7 @@ try {
  assets=100000;await page.locator('[data-view=account]').click();await page.locator('.wallet-credentials').evaluate(node=>node.open=true);await page.locator('#refresh-wallet').click();await page.waitForFunction(()=>document.querySelector('#wallet-balance').textContent==='¥100.000');await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await page.locator('#check-budget').click();await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('通过按官方报价'));await page.locator('[data-view=dashboard]').click();await page.locator('#submit-task').click();await page.waitForFunction(()=>document.querySelector('#task-count').textContent==='1');
  const task=app.store.tasks()[0];assert.equal(task.config.copyDataDisk,false);assert.equal(task.config.gpuModel,'A100 80GB');assert.equal(task.config.gpuCount,2);assert.deepEqual(task.config.regions,['北京B区']);assert.equal(task.balanceCheck.required,8.92);assert.equal(task.state,'queued');assert.equal(task.operation,null);assert.equal(posts.at(-1).copyDataDisk,false);assert.equal(posts.at(-1).pricePolicy,'official');assert.equal(task.config.maxTotalHourly,null);assert.equal(await page.locator('#wallet-form [name=token]').inputValue(),'');assert.equal(app.wallet.publicState().rememberToken,true);
  await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await field('extraDiskGB').fill('1');assert.equal(await page.locator('#price-hourly').textContent(),'—');await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await field('extraDiskGB').fill('0');await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await page.locator('#refresh-pricing').click();await page.waitForFunction(()=>document.querySelector('#price-hourly').textContent==='¥3.960');
+ await checkMonitorDuringScan(page,app,autodl,task);
  const before=calls;await page.evaluate(()=>new Promise(resolve=>window.addEventListener('appstatechange',resolve,{once:true})));assert.equal(calls,before);
  for(const width of [1440,1024,768,390,320]){await page.setViewportSize({width,height:1080});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1),false,'page overflow at '+width);}
  await page.setViewportSize({width:1440,height:1080});await page.screenshot({path:path.join(dir, 'account-sync.png'),fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(dir, 'account-sync-mobile.png'),fullPage:true});
@@ -117,7 +164,7 @@ try {
  await page.locator('[data-view=account]').click();await page.locator('#logout-browser').click();assert.equal(await page.locator('#logout-dialog').isVisible(),true);await page.locator('#logout-cancel').click();assert.equal(await page.locator('#logout-dialog').isVisible(),false);assert.equal(app.store.tasks().some(t=>t.state==='queued'),true);
  await page.locator('[data-view=account]').click();await page.locator('#logout-browser').click();await page.locator('#logout-clear-credentials').check();await page.locator('#confirm-logout').click();await page.waitForFunction(()=>!document.querySelector('#logout-dialog').open);assert.equal(app.store.tasks().filter(t=>t.config.provider==='autodl').every(t=>t.state==='paused'),true);assert.equal(app.wallet.publicState().configured,false);
  assert.equal(forbiddenCalls,0);assert.deepEqual(blocked,[]);assert.deepEqual(errors,[]);
- console.log('账户页面与本地DOM演练通过：实例同步、源选择与字段锁定/恢复、运行及未知源禁用、数据盘选择、凭据记住及清除、官方报价读取与失效、余额不足拦截与正常入队、退出取消与确认、可选余额保护、5种宽度布局，以及复选框URL校验和独立源核验。引擎未启动，无真实账号、租卡或外部通知。');
+ console.log('账户页面测试通过。已验证扫描期间读取报价和编辑候选、轮询与操作后刷新交错、实例同步、余额保护、克隆核验和 5 种宽度布局。');
 } finally {
  await browser?.close();await app?.close();const target=path.resolve(dir);if(!target.startsWith(path.resolve(os.tmpdir())+path.sep)||!path.basename(target).startsWith('autodl-account-ui-isolated-'))throw Error('invalid isolated cleanup target');fs.rmSync(target,{recursive:true,force:true});
 }

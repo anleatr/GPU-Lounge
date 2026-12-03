@@ -82,8 +82,38 @@ try {
   await page.locator('[data-view=account]').click();
   await page.locator('[data-view=queue]').click();
   assert.equal(await page.evaluate(()=>scrollY),0,'重新进入队列从顶部开始');
+
+  const [toComplete, toDelete, removedElsewhere, focusedTask] = app.store.tasks();
+  const scanning = app.store.create(normalizeConfig(configInput({name:'正在检查资源'})));
+  const heldScan = Promise.withResolvers();
+  adapter.probe = () => heldScan.promise;
+  const round = app.engine.tick();
+  try {
+    await page.evaluate(()=>refresh());
+    const card = task => page.locator(`[data-task-id="${task.id}"]`);
+    for (const action of ['delete','complete']) {
+      assert.ok(await card(scanning).locator(`[data-command="${action}"]`).isDisabled());
+    }
+    page.once('dialog', dialog => void dialog.accept());
+    await card(toComplete).locator('[data-command="complete"]').click();
+    await card(toComplete).locator('.badge').filter({hasText:'已完成'}).waitFor();
+    page.once('dialog', dialog => void dialog.accept());
+    await card(toDelete).locator('[data-command="delete"]').click();
+    await card(toDelete).waitFor({state:'detached'});
+    assert.equal(toComplete.state, 'completed');
+    assert.ok(toDelete.deletedAt);
+    assert.equal(app.engine.workingTask, scanning);
+    const focusedButton = card(focusedTask).locator('[data-detail]');
+    await focusedButton.focus();
+    app.store.deleteTask(removedElsewhere);
+    await page.evaluate(()=>refresh());
+    assert.ok(await focusedButton.evaluate(el => el === document.activeElement),'前方任务被移除时保留其他按钮的键盘焦点');
+  } finally {
+    heldScan.resolve({hosts:[],summary:'合成资源检查结束'});
+    await round;
+  }
   assert.deepEqual(errors,[]);
-  console.log('余额10分钟边界、手动刷新、消息中心移除、队列滚轮/刷新稳定性及切页回顶通过。');
+  console.log('余额刷新、队列滚动和焦点、检查资源时完成和删除其他任务均通过。');
 } finally {
   await browser.close();
   await app.close();
