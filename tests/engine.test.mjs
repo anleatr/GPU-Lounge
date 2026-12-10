@@ -20,6 +20,52 @@ test('合成测试克隆在GPU已运行时仍等待数据盘，复制完成后�
 test('仅监测任务不调用提交',async t=>{
   const f=fixture(t,{action:'observe'});await f.engine.tick();assert.equal(f.task.state,'found');assert.equal(f.submissions,0);assert.equal(f.task.operation,null);
 });
+test('定时启动默认关闭，只接受未来的毫秒时间戳',()=>{
+  assert.equal(normalizeConfig({}).scheduledStartAt,undefined);
+  assert.equal(normalizeConfig({scheduledStartAt:null}).scheduledStartAt,undefined);
+  const future=Date.now()+3600000;
+  assert.equal(normalizeConfig({scheduledStartAt:future}).scheduledStartAt,future);
+  for(const value of [false,'',String(future),Date.now()-1,future+0.25,Number.MAX_SAFE_INTEGER])
+    assert.throws(()=>normalizeConfig({scheduledStartAt:value}),/定时启动/);
+});
+test('定时任务到点前可暂停、恢复和重启；到点首次检查，监测时长从约定时刻起算',async t=>{
+  const startAt=Date.now()+3600000;
+  const f=fixture(t,{scheduledStartAt:startAt,timeoutMinutes:1});
+  assert.equal(f.task.state,'queued');
+  assert.equal(f.task.nextCheckAt,startAt);
+  assert.equal(f.task.deadlineAt,startAt+60000);
+  f.engine.control(f.task,'pause'); f.engine.control(f.task,'resume');
+  assert.equal(f.task.state,'queued');
+  const disk=new Store(f.dir,{clock:f.clock});
+  const engine=new Engine(disk,{autodl:f.adapter},f.notifier,{clock:f.clock});
+  const task=disk.get(f.task.id);
+  f.advance(startAt-f.clock()-1);
+  await engine.tick();
+  assert.equal(task.attempts,0); assert.equal(task.nextCheckAt,startAt); assert.equal(task.deadlineAt,startAt+60000);
+  assert.equal(f.submissions,0);
+  f.advance(1); await engine.tick();
+  assert.equal(task.attempts,1); assert.equal(f.submissions,1);
+  await engine.tick(); assert.equal(f.submissions,1);
+});
+test('错过预约时按原窗口补查，整个窗口已过则直接到期',async t=>{
+  const startAt=Date.now()+3600000;
+  for(const [lateBy,expectedState,attempts] of [[30000,'found',1],[60000,'expired',0]]) {
+    const f=fixture(t,{scheduledStartAt:startAt,timeoutMinutes:1,action:'observe'});
+    f.advance(startAt+lateBy-f.clock());
+    const disk=new Store(f.dir,{clock:f.clock}),engine=new Engine(disk,{autodl:f.adapter},f.notifier,{clock:f.clock});
+    await engine.tick();
+    const task=disk.get(f.task.id);
+    assert.equal(task.deadlineAt,startAt+60000); assert.equal(task.state,expectedState); assert.equal(task.attempts,attempts);
+  }
+});
+test('等待启动的任务不阻塞立即任务，停止定时任务后到点也不会检查',async t=>{
+  const startAt=Date.now()+3600000;
+  const f=fixture(t,{scheduledStartAt:startAt});
+  const other=f.store.create(normalizeConfig({action:'observe'}));
+  await f.engine.tick(); assert.equal(other.state,'found'); assert.equal(f.task.attempts,0);
+  f.engine.control(f.task,'cancel');
+  await f.due(startAt-f.clock()); assert.equal(f.task.state,'cancelled'); assert.equal(f.task.attempts,0); assert.equal(f.submissions,0);
+});
 test('无库存时持续等待，到期仅通知，不提交',async t=>{
   const f=fixture(t,{availableAfter:100,timeoutMinutes:1});await f.engine.tick();assert.equal(f.task.state,'watching');
   await f.due(60001);assert.equal(f.task.state,'expired');assert.equal(f.submissions,0);

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApplication } from '../src/server.mjs';
+import { normalizeInstanceSshCommand } from '../src/instances.mjs';
 import { SyntheticAdapter } from './fixtures/synthetic-adapter.mjs';
 import { gate } from './helpers.mjs';
 const TOKEN='synthetic-account-wallet-token';
@@ -20,12 +21,40 @@ async function fixture(t){
 }
 test('实例同步只返回选择所需字段，轮询状态使用缓存而不访问平台',async t=>{
  const f=await fixture(t);let state=await(await f.request('/api/state')).json();assert.deepEqual(state.autodlInstances.instances,[]);assert.equal(f.calls,0);
- f.rows=[{...source(),sshPassword:'must-not-return',privateUrl:'must-not-return'},{...source(),id:'syntheticrunning-abcdef12',running:true,stopped:false}];
- const result=await(await f.request('/api/autodl/instances',{})).json();assert.equal(result.instances.length,2);assert.equal(result.instances[0].cloneable,true);assert.equal(result.instances[1].cloneable,false);assert.equal(JSON.stringify(result).includes('must-not-return'),false);
+ f.rows=[{...source(),name:'轨迹预测器训练',sshPassword:'must-not-return',privateUrl:'must-not-return'},{...source(),id:'syntheticrunning-abcdef12',running:true,stopped:false}];
+ const result=await(await f.request('/api/autodl/instances',{})).json();assert.equal(result.instances.length,2);assert.equal(result.instances[0].name,'轨迹预测器训练');assert.equal(result.instances[1].name,'');assert.equal(result.instances[0].cloneable,true);assert.equal(result.instances[1].cloneable,false);assert.equal(JSON.stringify(result).includes('must-not-return'),false);
  for(let i=0;i<3;i++)state=await(await f.request('/api/state')).json();assert.equal(f.calls,1);assert.equal(state.autodlInstances.instances.length,2);f.ready=false;state=await(await f.request('/api/state')).json();assert.deepEqual(state.autodlInstances.instances,[]);
 });
+test('SSH 指令只按实例 ID 单独读取，返回值不会进入实例同步、状态或任务文件',async t=>{
+ const f=await fixture(t), id='syntheticrunning-abcdef12', sshCommand='ssh -p 18431 root@connect.westb.seetacloud.com';
+ let calls=0, value=sshCommand;
+ f.rows=[{...source(),id,stopped:false,running:true,sshCommand,sshPassword:'private-test-value'}];
+ f.app.adapters.autodl.instanceSshCommand=async instanceId=>{assert.equal(instanceId,id);calls++;return value;};
+ const sync=await f.request('/api/autodl/instances',{});
+ const snapshot=await sync.json();
+ assert.equal(snapshot.instances[0].sshAvailable,true);
+ assert.doesNotMatch(JSON.stringify(snapshot),/18431|private-test-value/);
+ assert.equal(calls,0);
+ const endpoint='/api/autodl/instance-ssh';
+ assert.equal((await f.request(endpoint,{instanceId:'invalid'})).status,400);
+ f.ready=false;assert.equal((await f.request(endpoint,{instanceId:id})).status,409);assert.equal(calls,0);
+ f.ready=true;const result=await f.request(endpoint,{instanceId:id});
+ assert.equal(result.status,200);assert.equal(result.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await result.json(),{instanceId:id,sshCommand});
+ value=sshCommand+'\nprivate-test-value';
+ const bad=await f.request(endpoint,{instanceId:id});assert.equal(bad.status,409);assert.doesNotMatch(await bad.text(),/private-test-value/);
+ assert.doesNotMatch(await (await f.request('/api/state')).text(),/18431|private-test-value/);
+ assert.doesNotMatch(JSON.stringify(f.app.store.data),/18431|private-test-value/);
+});
+test('SSH 登录指令只接受 AutoDL 主机和有效端口',()=>{
+ assert.equal(normalizeInstanceSshCommand('ssh  -p  00222  root@REGION-1.autodl.com'),'ssh -p 222 root@region-1.autodl.com');
+ for(const value of [null,'ssh -p 0 root@connect.seetacloud.com','ssh -p 65536 root@connect.seetacloud.com','ssh -p 22 root@autodl.com.example.org',
+   'ssh -p 22 root@x.seetacloud.com; exit','ssh -p 22 root@x..seetacloud.com','ssh -p 22 root@x.seetacloud.com\nsecond line']){
+   assert.equal(normalizeInstanceSshCommand(value),null);
+ }
+});
 test('新账号接口沿用本地Token和同源限制，无权限不查询实例或余额',async t=>{
- const f=await fixture(t);for(const url of ['/api/autodl/instances','/api/wallet/token','/api/wallet/refresh','/api/wallet/preflight','/api/wallet/clear-token']){
+ const f=await fixture(t);for(const url of ['/api/autodl/instances','/api/autodl/instance-ssh','/api/wallet/token','/api/wallet/refresh','/api/wallet/preflight','/api/wallet/clear-token']){
  assert.equal((await f.request(url,{token:TOKEN},{'X-Local-Token':'invalid'})).status,403);assert.equal((await f.request(url,{token:TOKEN},{Origin:'https://untrusted.example.test'})).status,403);}
  assert.equal(f.calls,0);assert.equal(f.walletCalls,0);f.ready=false;assert.equal((await f.request('/api/autodl/instances',{})).status,409);
 });

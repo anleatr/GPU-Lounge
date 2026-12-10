@@ -5,7 +5,7 @@
   <meta name="local-token" content="__LOCAL_TOKEN__">
   <title>GPU 候机室 · AutoDL 监测台</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script><script src="/account.js" defer></script><script src="/images.js" defer></script>
+  <script src="/schedule.js" defer></script><script src="/app.js" defer></script><script src="/account.js" defer></script><script src="/images.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -73,6 +73,29 @@
               <label class="check-label"><input type="checkbox" name="copyDataDisk" checked>同时复制数据盘</label>
               <div id="copy-disk-note" class="notice">克隆系统盘并复制数据盘，目标扩容至少等于源扩容。源实例会保留。</div>
             </div>
+            <div class="task-schedule">
+              <label class="check-label"><input id="schedule-enabled" type="checkbox" aria-controls="schedule-fields">定时启动监测</label>
+              <fieldset id="schedule-fields" aria-labelledby="schedule-title" aria-describedby="schedule-preview" disabled hidden>
+                <div class="schedule-heading"><strong id="schedule-title">启动时间</strong><span>本机时间 · 24 小时制</span></div>
+                <div class="schedule-editor">
+                  <div class="schedule-digits">
+                    <label class="schedule-part"><input id="scheduled-hour" type="text" inputmode="numeric" maxlength="2" placeholder="--" autocomplete="off" required aria-label="小时"><span>时</span></label>
+                    <span class="schedule-colon" aria-hidden="true">:</span>
+                    <label class="schedule-part"><input id="scheduled-minute" type="text" inputmode="numeric" maxlength="2" placeholder="--" autocomplete="off" required aria-label="分钟"><span>分</span></label>
+                  </div>
+                  <button type="button" id="schedule-picker-toggle" aria-expanded="false" aria-controls="schedule-picker">选择时间</button>
+                </div>
+                <div id="schedule-picker" hidden>
+                  <div class="schedule-units">
+                    <button type="button" id="schedule-hour-tab" aria-controls="schedule-hours" aria-pressed="true">小时</button>
+                    <button type="button" id="schedule-minute-tab" aria-controls="schedule-minutes" aria-pressed="false">分钟</button>
+                  </div>
+                  <div class="schedule-grid" id="schedule-hours" role="group" aria-label="选择小时"></div>
+                  <div class="schedule-grid" id="schedule-minutes" role="group" aria-label="常用分钟" hidden></div>
+                </div>
+                <p class="hint" id="schedule-preview" role="status"></p>
+              </fieldset>
+            </div>
             <div class="task-submit"><label id="consent-label" class="consent hidden"><input type="checkbox" name="paidConsent"><span>我授权按 AutoDL 实时报价自动创建或克隆实例并开机，产生相应费用。</span></label>
               <button type="submit" id="submit-task" class="button primary wide">创建任务</button>
             </div>
@@ -111,7 +134,7 @@
           <section class="panel queue-panel" id="queue-panel"><div class="panel-heading"><div><h2>任务队列 <span id="task-count" class="count">0</span></h2><p id="queue-summary">无库存时静默等待，关键变化时通知。</p></div><div class="queue-tools"><span class="live-indicator"><i class="online-dot"></i>自动刷新</span><button id="toggle-queue" type="button" class="text-button" aria-controls="tasks" aria-expanded="true">收起</button></div></div><div id="tasks" class="tasks"></div></section>
 
     </section>
-    <section id="settings" class="view hidden"><div class="page-heading"><div><span class="eyebrow">STAY CONNECTED</span><h1>通知设置</h1><p>站内消息始终开启。可同时发送到自己的 Webhook 和 AutoDL 微信。</p></div></div><section class="panel settings-panel"><form id="settings-form"><h2>Webhook</h2><label class="check-label"><input type="checkbox" name="webhookEnabled">启用 HTTPS Webhook</label><label>接收地址<input name="webhookUrl" type="text" placeholder="https://你的服务/notify" autocomplete="off"></label><label>Bearer Token（可选）<input name="webhookToken" type="password" autocomplete="new-password"></label><p class="hint">使用通用 JSON 格式，字段见 README。含签名或特殊消息格式的机器人需要你自己的转发服务。</p><div class="form-divider"><span>AutoDL 官方微信</span></div><label class="check-label"><input type="checkbox" name="wechatEnabled">启用 AutoDL 微信通知</label><label>开发者 Token<input name="wechatToken" type="password" autocomplete="new-password"></label><p class="hint">需先在 AutoDL 绑定微信，再在账号页面获取 Token。程序不会代你创建 Token 或绑定账号。</p><label class="check-label"><input type="checkbox" name="rememberCredentials" checked>在本机加密记住通知凭据</label><div id="notification-storage-hint" class="notice">未勾选时凭据仅在本次服务中使用。记住时由当前 Windows 用户保护；请勿分享 .runtime 目录。</div><button class="button primary" type="submit">保存通知设置</button></form></section></section>
+    <section id="settings" class="view hidden"><div class="page-heading"><div><span class="eyebrow">STAY CONNECTED</span><h1>通知设置</h1><p>站内消息始终开启。可同时发送到自己的 Webhook 和 AutoDL 微信。</p></div></div><section class="panel settings-panel"><form id="settings-form"><h2>Webhook</h2><label class="check-label"><input type="checkbox" name="webhookEnabled">启用 HTTPS Webhook</label><label>接收地址<input name="webhookUrl" type="text" placeholder="https://你的服务/notify" autocomplete="off"></label><label>Bearer Token（可选）<input name="webhookToken" type="password" autocomplete="new-password"></label><p class="hint">使用通用 JSON 格式，字段见 README。含签名或特殊消息格式的机器人需要你自己的转发服务。</p><div class="form-divider"><span>AutoDL 官方微信</span></div><label class="check-label"><input type="checkbox" name="wechatEnabled">启用 AutoDL 微信通知</label><label>开发者 Token<input name="wechatToken" type="password" autocomplete="new-password"></label><p class="hint">需先在 AutoDL 绑定微信，再在账号页面获取 Token。程序不会代你创建 Token 或绑定账号。</p><label class="check-label"><input type="checkbox" name="rememberCredentials" checked>在本机加密记住通知凭据</label><div id="notification-storage-hint" class="notice">未勾选时凭据仅在本次服务中使用。记住时由当前系统用户加密保护；请勿分享 .runtime 目录。</div><button class="button primary" type="submit">保存通知设置</button></form></section></section>
     <footer><span id="last-updated">等待首次连接</span></footer>
   </main>
   <div id="toast" role="status" aria-live="polite" class="toast hidden"></div>

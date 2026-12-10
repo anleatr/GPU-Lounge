@@ -19,6 +19,8 @@ test('实例解析数量、停机、运行和释放倒计时',()=>{
 test('不能把无卡运行当GPU开机，也不把复制失败当成功',()=>{
   const common='北京B区 synthetic001-abcdef01 RTX 4090 * 1卡';
   assert.equal(parseInstanceRow(common+'运行中（无卡模式）').running,false);
+  assert.equal(parseInstanceRow(common+'运行中（无卡模式）').runningWithoutGpu,true);
+  assert.equal(parseInstanceRow(common+'已关机 无卡模式开机').runningWithoutGpu,false);
   assert.equal(parseInstanceRow(common+'运行中 数据盘复制失败').copyFailed,true);
   assert.equal(parseInstanceRow(common+'运行中 数据盘复制完成').copyComplete,true);
   assert.equal(parseInstanceRow(common+'开机中').running,false);

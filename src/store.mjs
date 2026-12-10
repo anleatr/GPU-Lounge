@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fail } from './errors.mjs';
 import { SecretStorage } from './credentials.mjs';
+import { isValidScheduledStart } from './config.mjs';
 import { canReplaceTask, sameTaskResource, manualCompletionPatch } from './task-conflicts.mjs';
 import { carryRejections, activeCooldowns } from './host-cooldown.mjs';
 export class Store {
@@ -22,6 +23,12 @@ export class Store {
           if (!t || typeof t.id !== 'string' || !t.config || !['demo','autodl'].includes(t.config.provider)
             || !states.has(t.state) || !Array.isArray(t.logs) || !Number.isFinite(t.deadlineAt) || !Number.isFinite(t.nextCheckAt)) throw new Error('task');
           if (t.operation && !['intent','click_started','accepted'].includes(t.operation.stage)) throw new Error('operation');
+          if (t.config.scheduledStartAt != null && !isValidScheduledStart(t.config.scheduledStartAt)) throw new Error('scheduledStartAt');
+          if (t.scheduledQueueRevision !== undefined) {
+            if (t.state === 'paused' && t.scheduledQueueRevision === t.updatedAt && t.nextCheckAt === t.config.scheduledStartAt
+              && t.attempts === 0 && !t.operation && !t.deletedAt && !t.manualCompletion) t.state = 'queued';
+            delete t.scheduledQueueRevision;
+          }
         }
         if (this.data.notifications.some(n => !n || typeof n.key !== 'string' || !n.deliveries || typeof n.deliveries !== 'object')) throw new Error('notification');
       } catch { fail('STATE_CORRUPT', '任务状态文件损坏，已停止启动以防重复创建；请保留 .runtime/state.json 并核对 AutoDL 实例'); }
@@ -39,7 +46,15 @@ export class Store {
     if (changed) this.save();
   }
   save() {
-    const serialized = JSON.stringify(this.secretStorage.serialize(this.data), null, 2);
+    const snapshot = this.secretStorage.serialize(this.data);
+    // 旧版启动时会立即执行 queued。磁盘上把等待定时启动的任务存成 paused，保留版本标记供新版恢复。
+    for (const task of snapshot.tasks) {
+      if (task.state === 'queued' && task.config.scheduledStartAt != null) {
+        task.state = 'paused';
+        task.scheduledQueueRevision = task.updatedAt;
+      }
+    }
+    const serialized = JSON.stringify(snapshot, null, 2);
     const temp = `${this.file}.tmp`;
     const fd = fs.openSync(temp, 'w', 0o600);
     try { fs.writeFileSync(fd, serialized); fs.fsyncSync(fd); }
@@ -55,10 +70,11 @@ export class Store {
       fail('TASK_CHANGED','原任务状态已变化，请重新确认',{status:409});
     const oldTask = replaces || completes;
     const now = this.clock(), previous = oldTask ? { ...oldTask } : null;
+    const startAt = config.scheduledStartAt ?? now;
     const task = {
       id: randomUUID(), config, state: 'queued', createdAt: now, updatedAt: now,
-      deadlineAt: now + config.timeoutMinutes * 60000, nextCheckAt: now,
-      attempts: 0, errors: 0, logs: [{ at: now, level: 'info', message: '任务已建立，等待首次检查' }], operation: null, result: null,
+      deadlineAt: startAt + config.timeoutMinutes * 60000, nextCheckAt: startAt,
+      attempts: 0, errors: 0, logs: [{ at: now, level: 'info', message: config.scheduledStartAt == null ? '任务已建立，等待首次检查' : '任务已建立，等待定时启动' }], operation: null, result: null,
       ...(balanceCheck ? { balanceCheck } : {}), ...(replaces ? { replacesTaskId: replaces.id } : {}),
       // 重建任务沿用旧任务未过期的拒绝证据与暂不选择的主机，延迟创建保护不会因重建而失效。
       ...(replaces ? { submitRejections: carryRejections(replaces, now), hostCooldowns: activeCooldowns(replaces.hostCooldowns, now) } : {}),

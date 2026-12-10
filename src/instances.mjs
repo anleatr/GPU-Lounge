@@ -1,6 +1,17 @@
 import { REGIONS, normalizeGpuModel } from './config.mjs';
 import { fail } from './errors.mjs';
 
+export function normalizeInstanceSshCommand(value) {
+  if (typeof value !== 'string' || value.length > 320 || /[\r\n]/.test(value)) return null;
+  const match = /^ssh[ \t]+-p[ \t]+(\d{1,5})[ \t]+root@([a-z\d.-]+)$/i.exec(value.trim());
+  if (!match) return null;
+  const port = Number(match[1]), host = match[2].toLowerCase();
+  const validLabel = /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/;
+  if (port < 1 || port > 65535 || host.length > 253 || !host.split('.').every(label => validLabel.test(label))
+    || !/\.(?:seetacloud|autodl)\.com$/.test(host)) return null;
+  return `ssh -p ${port} root@${host}`;
+}
+
 export function sourceProblem(source) {
   if (!source) return '源实例已不存在或未出现在当前账号的实例列表中';
   if (!source.stopped || source.running) return '克隆要求源实例已关机；程序不会自动关闭实例';
@@ -19,9 +30,13 @@ export function validateCloneSource(config, source) {
       + '；克隆只能在源实例所在地区进行，请重新同步并选择源实例', { status: 409 });
   return source;
 }
+export function canReadInstanceSsh(source) {
+  return !source.stopped && !source.failed && (source.running === true || source.runningWithoutGpu === true);
+}
 export function publicInstance(source) {
   const reason = sourceProblem(source);
-  return { id: source.id, region: source.region || '', gpuModel: source.gpuModel || '', gpuCount: source.gpuCount ?? null,
-    status: source.stopped ? '已关机' : source.running ? '运行中' : source.failed ? '失败' : source.progress || '状态待确认',
-    cloneable: !reason, reason };
+  return { id: source.id, name: typeof source.name === 'string' ? source.name.trim() : '',
+    region: source.region || '', gpuModel: source.gpuModel || '', gpuCount: source.gpuCount ?? null,
+    status: source.stopped ? '已关机' : source.failed ? '失败' : source.running ? '运行中' : source.runningWithoutGpu ? '运行中（无卡模式）' : source.progress || '状态待确认',
+    sshAvailable: canReadInstanceSsh(source), cloneable: !reason, reason };
 }

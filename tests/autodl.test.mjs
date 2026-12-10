@@ -45,7 +45,9 @@ function listPage(pages) {
   let index = 0;
   return {
     locator(selector) {
-      if (selector === 'table tbody tr') return { allInnerTexts: async () => pages[index].texts || [] };
+      if (selector === 'table tbody tr') return {
+        evaluateAll: async (read, names) => read(pages[index].rows || (pages[index].texts || []).map(innerText => ({innerText})), names),
+      };
       if (selector === '.el-table__empty-text:visible') return { allInnerTexts: async () => pages[index].empty || [] };
       if (selector === '.el-pagination .btn-next:visible') return {
         count: async () => pages.length > 1 ? 1 : 0,
@@ -82,4 +84,31 @@ test('实例分页基线收集所有页面并按ID去重', async () => {
   a.page = listPage([{texts:[listText('synthetic-first01')]}, {texts:[listText('synthetic-first01'),listText('synthetic-second1')]}]);
   a.settle = async () => {}; a.checkPage = async () => {};
   assert.deepEqual((await a.scanInstances()).map(i => i.id), ['synthetic-first01','synthetic-second1']);
+});
+
+test('分页同步按完整 ID 关联同名实例，忽略空名称、编辑中的名称和不匹配的 ID', async () => {
+  function row(id, name, { displayedId = id, editing = false } = {}) {
+    const label = { tagName:'SPAN', childElementCount:0, innerText:name };
+    const pencil = { tagName:'SPAN', innerText:'' };
+    const group = { tagName:'DIV', children:[label, pencil] };
+    const sibling = editing ? { tagName:'DIV', children:[{tagName:'INPUT'}] } : !name ? { tagName:'BUTTON' } : group;
+    const uuid = { innerText:displayedId, style:{cursor:'pointer'}, nextElementSibling:sibling };
+    return { innerText:listText(id), querySelectorAll(selector) {
+      assert.equal(selector, 'td div[style]');
+      return [uuid];
+    } };
+  }
+  const a = adapter(), name = '轨迹预测器训练';
+  a.page = listPage([
+    {rows:[row('aaaaaaaa-000001',name),row('bbbbbbbb-000002','')]},
+    {rows:[row('cccccccc-000003',name),row('dddddddd-000004','草稿',{editing:true}),
+      row('eeeeeeee-000005','其他名称',{displayedId:'ffffffff-000006'})]},
+  ]);
+  a.settle = async () => {}; a.checkPage = async () => {};
+  assert.equal((await a.readInstancePage()).instances[0].name, undefined);
+  const result = await a.scanInstances('', { includeNames:true });
+  assert.deepEqual(result.map(i => [i.id, i.name]), [
+    ['aaaaaaaa-000001',name], ['bbbbbbbb-000002',undefined], ['cccccccc-000003',name],
+    ['dddddddd-000004',undefined], ['eeeeeeee-000005',undefined],
+  ]);
 });

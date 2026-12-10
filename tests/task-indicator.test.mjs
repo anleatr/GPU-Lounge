@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { taskIndicator, badgeBitmap } from '../desktop/task-indicator.mjs';
 
+test('预约到点前不显示正在搜索，也不遮住其他任务的提示', () => {
+  const config = { provider: 'autodl', action: 'execute' };
+  const booked = { config: { ...config, scheduledStartAt: 5000 }, state: 'queued' };
+  const attention = { config, state: 'attention' };
+  assert.equal(taskIndicator([booked], 4999), null);
+  assert.equal(taskIndicator([booked, attention], 4999), 'attention');
+  assert.equal(taskIndicator([booked], 5000), 'searching');
+});
+
 test('任务栏优先显示最新占卡任务，已确认占卡时复制失败仍显示蓝色', () => {
   const task = { config: { provider: 'autodl', action: 'execute' } };
   const success = { ...task, state: 'attention', operation: { allocatedAt: 10 }, result: { copyFailed: true } };

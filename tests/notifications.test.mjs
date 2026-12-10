@@ -25,7 +25,7 @@ test('微信使用原始Authorization，15秒节流并在重启后保留限速',
   const f=fixture(t);f.store.data.settings={wechatEnabled:true,wechatToken:'synthetic-wechat-only'};queue(f);f.store.enqueueNotification(f.task,'attention','第二条隔离合成消息');let count=0;
   const fetchImpl=async(url,options)=>{count++;assert.equal(options.headers.Authorization,'synthetic-wechat-only');assert.equal(new URL(url).hostname,'www.autodl.com');return success();};
   const notifier=new Notifier(f.store,{clock:f.clock,fetchImpl});await notifier.flush();assert.equal(count,1);
-  const afterRestart=new Notifier(new Store(f.dir,{clock:f.clock}),{clock:f.clock,fetchImpl});f.advance(14999);await afterRestart.flush();assert.equal(count,1);f.advance(1);await afterRestart.flush();assert.equal(count,2);
+  const afterRestart=new Notifier(new Store(f.dir,{clock:f.clock,secretProtector:f.secretProtector}),{clock:f.clock,fetchImpl});f.advance(14999);await afterRestart.flush();assert.equal(count,1);f.advance(1);await afterRestart.flush();assert.equal(count,2);
 });
 test('微信滚动24小时请求上限保留待发，不误报投递成功',async t=>{
   const f=fixture(t);f.store.data.settings={wechatEnabled:true,wechatToken:'synthetic-only'};queue(f);f.store.data.deliveryState={wechatAttempts:Array(50).fill(f.clock()-1000)};let calls=0;

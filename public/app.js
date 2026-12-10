@@ -7,6 +7,8 @@ const time = (n, full=false) => n ? new Date(n).toLocaleString('zh-CN', full ? {
 const STATES = {queued:'等待首次检查',watching:'监测库存',preparing:'核对配置',submitting:'提交中',verifying:'验证实例与数据',reconciling:'等待绑定核对',paused:'已暂停',found:'已找到资源',completed:'已完成',attention:'需要处理',expired:'监测已到期',cancelled:'已停止'};
 const scanLabel = c => c.scanScope==='first-page'?`首页优先，约每 ${c.fullScanSeconds}s 完整翻页`:'每轮完整翻页';
 const ACTIVE = ['queued','watching','preparing','submitting','verifying'];
+const scheduleDate = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const startSchedule = bindStartSchedule(scheduleDate);
 let appState = {tasks:[],notifications:[],settings:{}}, currentMode='create', detailId=null, initialSettings=false, seenNotifications=null, toastTimer=null, browserAction=null, modelCatalogSignature=null;
 let refreshInFlight = null, refreshRequested = false;
 const CUSTOM_GPU_MODEL = '__custom__';
@@ -217,9 +219,15 @@ async function browserCommand(action,data={}){
   }catch(error){toast(error.message,true);}
   finally{browserAction=null;renderBrowser();await refresh();}
 }
+function waitingForStart(t) {
+  return t.state==='queued' && t.config.scheduledStartAt > appState.now;
+}
+function taskBadge(t) {
+  return waitingForStart(t) ? '<span class="badge neutral">待定时启动</span>' : badge(t.state);
+}
 function renderTasks(){
   const tasks=appState.tasks;
-  $('#metric-active').textContent=tasks.filter(t=>ACTIVE.includes(t.state)).length;
+  $('#metric-active').textContent=tasks.filter(t=>ACTIVE.includes(t.state)&&!waitingForStart(t)).length;
   $('#metric-done').textContent=tasks.filter(t=>t.state==='completed').length;
   $('#metric-attention').textContent=tasks.filter(t=>['attention','reconciling'].includes(t.state)).length;
   $('#task-count').textContent=tasks.length;
@@ -245,11 +253,13 @@ function renderTasks(){
 const EMPTY_TASK_LIST = `<div class="empty"><div class="empty-icon">◫</div><h3>第一张 GPU，从这里等起</h3><p>配置一个新建或迁移任务。<br>先连接 AutoDL，再建立仅监测或自动执行任务。</p></div>`;
 const cardMarkup = new WeakMap();
 function taskCardHtml(t) {
-  const c=t.config,progress=t.state==='completed'?'已完成':(t.lastError || t.balanceLow?.message || t.lastProgress || t.lastScan?.summary || '等待资源检查');
+  const c=t.config,scheduled=waitingForStart(t);
+  const showPlan=scheduled || (t.state==='paused' && !t.attempts && c.scheduledStartAt>appState.now);
+  const progress=showPlan?'计划开始 '+scheduleDate.format(c.scheduledStartAt):t.state==='completed'?'已完成':(t.lastError || t.balanceLow?.message || t.lastProgress || t.lastScan?.summary || '等待资源检查');
   const busy = appState.browser?.workingTaskId === t.id
     ? ' disabled title="此任务正在执行本轮操作，结束后可操作"'
     : '';
-  return `<article class="task-card" data-task-id="${esc(t.id)}" data-active="${ACTIVE.includes(t.state)}"><div class="task-top"><h3 title="${esc(c.name)}">${esc(c.name)}</h3>${badge(t.state)}</div><div class="task-meta"><span>${c.mode==='clone'?'迁移克隆':'新建实例'}</span><span>${esc(t.operation?.resource ? resourceText(t.operation.resource) : candidateText(c))}</span><span>${esc(c.regions.join(' / '))}</span><span>${esc(taskCuda(t))}</span></div><div class="task-progress${t.lastError||t.balanceLow?' error':''}">${esc(progress)}</div><div class="task-bottom"><small>检查 ${t.attempts} 次 · ${c.pollSeconds}s 间隔 · ${esc(scanLabel(c))}<br>${t.result?.id?`实例 ${esc(t.result.id)}`:`更新于 ${time(t.updatedAt)}`}</small><div class="task-buttons">${ACTIVE.includes(t.state)?`<button class="text-button" data-command="pause" data-id="${t.id}">暂停</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="text-button" data-command="resume" data-id="${t.id}">恢复</button>`:''}<button class="text-button" data-detail="${t.id}">详情与日志 ↗</button>${t.state!=='completed'?`<button class="text-button" data-command="complete" data-id="${t.id}"${busy}>已完成</button>`:''}<button class="text-button danger" data-command="delete" data-id="${t.id}"${busy}>删除</button></div></div></article>`;
+  return `<article class="task-card" data-task-id="${esc(t.id)}" data-active="${ACTIVE.includes(t.state)&&!scheduled}"><div class="task-top"><h3 title="${esc(c.name)}">${esc(c.name)}</h3>${taskBadge(t)}</div><div class="task-meta"><span>${c.mode==='clone'?'迁移克隆':'新建实例'}</span><span>${esc(t.operation?.resource ? resourceText(t.operation.resource) : candidateText(c))}</span><span>${esc(c.regions.join(' / '))}</span><span>${esc(taskCuda(t))}</span></div><div class="task-progress${t.lastError||t.balanceLow?' error':''}">${esc(progress)}</div><div class="task-bottom"><small>检查 ${t.attempts} 次 · ${c.pollSeconds}s 间隔 · ${esc(scanLabel(c))}<br>${t.result?.id?`实例 ${esc(t.result.id)}`:`更新于 ${time(t.updatedAt)}`}</small><div class="task-buttons">${ACTIVE.includes(t.state)?`<button class="text-button" data-command="pause" data-id="${t.id}">暂停</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="text-button" data-command="resume" data-id="${t.id}">恢复</button>`:''}<button class="text-button" data-detail="${t.id}">详情与日志 ↗</button>${t.state!=='completed'?`<button class="text-button" data-command="complete" data-id="${t.id}"${busy}>已完成</button>`:''}<button class="text-button danger" data-command="delete" data-id="${t.id}"${busy}>删除</button></div></div></article>`;
 }
 // 每次轮询只解析发生变化的卡片，保留其他任务上正在点击的按钮和滚动锚点。
 function renderTaskCard(task, card) {
@@ -276,19 +286,19 @@ function renderQueueToggle(){
   const panel=$('#queue-panel'),button=$('#toggle-queue'),tasks=appState.tasks||[];
   panel.classList.toggle('collapsed',queueCollapsed);
   button.textContent=queueCollapsed?'展开':'收起';button.setAttribute('aria-expanded',String(!queueCollapsed));
-  const active=tasks.filter(t=>ACTIVE.includes(t.state)).length,attention=tasks.filter(t=>['attention','reconciling'].includes(t.state)).length;
-  $('#queue-summary').textContent=queueCollapsed?'已收起：进行中 '+active+' 个，需要处理 '+attention+' 个，其余 '+(tasks.length-active-attention)+' 个。':'无库存时静默等待，关键变化时通知。';
+  const waiting=tasks.filter(waitingForStart).length,active=tasks.filter(t=>ACTIVE.includes(t.state)).length-waiting,attention=tasks.filter(t=>['attention','reconciling'].includes(t.state)).length;
+  $('#queue-summary').textContent=queueCollapsed?'已收起：进行中 '+active+' 个，'+(waiting?'待定时启动 '+waiting+' 个，':'')+'需要处理 '+attention+' 个，其余 '+(tasks.length-active-waiting-attention)+' 个。':'无库存时静默等待，关键变化时通知。';
 }
 $('#toggle-queue').addEventListener('click',()=>{queueCollapsed=!queueCollapsed;try{localStorage.setItem('queueCollapsed',queueCollapsed?'1':'0');}catch{}renderQueueToggle();});
 function notifyDesktop(){
-  if(seenNotifications){for(const n of appState.notifications){if(!seenNotifications.has(n.id)&&'Notification'in window&&Notification.permission==='granted'){new Notification('GPU 候机室 · '+n.name,{body:n.message,tag:n.id,icon:'/favicon.svg'});}seenNotifications.add(n.id);}}
+  if(seenNotifications){for(const n of appState.notifications){if(!seenNotifications.has(n.id)&&!window.macDesktop&&'Notification'in window&&Notification.permission==='granted'){new Notification('GPU 候机室 · '+n.name,{body:n.message,tag:n.id,icon:'/favicon.svg'});}seenNotifications.add(n.id);}}
   else seenNotifications=new Set(appState.notifications.map(n=>n.id));
 }
 function renderDetail(){
   const t=appState.tasks.find(t=>t.id===detailId);if(!t)return;const c=t.config;
   if($('#task-dialog').contains(document.activeElement)&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName))return;
   $('#detail-title').textContent=c.name;
-  const html=`<div id="detail-state">${badge(t.state)} 真实 AutoDL 任务 · ${c.action==='execute'?'发现后自动提交':'仅监测通知'}</div><div class="detail-grid"><div><small>候选配置</small>${esc(candidateText(c))}<br>${esc(taskCuda(t))}${t.operation?.resource ? '<br>已提交：'+esc(resourceText(t.operation.resource)) : ''}<br>${esc(c.regions.join('、'))}<br>${c.pollSeconds}s 检查间隔 · ${esc(scanLabel(c))}</div><div><small>${c.pricePolicy==='official'?'平台报价':'单价边界'}</small>${c.pricePolicy==='official'?(t.quote?`按平台报价：单卡 ¥${esc(t.quote.host?.price)}/时<br>配置 ¥${esc(t.quote.hourly)}/时，磁盘 ¥${esc(t.quote.storageDaily)}/日`:'按提交时的平台报价，等待完整报价'):`单卡 ≤ ¥${esc(c.maxGpuHourly)}/时<br>配置总价 ≤ ¥${esc(c.maxTotalHourly)}/时，磁盘 ≤ ¥${esc(c.maxStorageDaily)}/日`}</div><div><small>${c.mode==='clone'?'源实例':'基础镜像'}</small>${esc(c.mode==='clone'?c.sourceId:c.imagePath.join(' / ')||'待核对')}${c.mode==='clone'?(t.source?'<br>源实例 '+esc(t.source.gpuModel||'型号未知')+' × '+esc(t.source.gpuCount??'?')+' · '+esc(t.source.sourceCuda?'CUDA '+t.source.sourceCuda:'CUDA 待读取')+'（只读）':'')+'<br>'+(c.copyDataDisk!==false?'含数据盘复制':'仅系统盘，未复制数据盘'):''}</div><div><small>提交状态</small>${t.operation?esc({intent:'操作意图已保存',click_started:'已进入点击，结果需核对',accepted:'已提交，继续核对实例'}[t.operation.stage]||t.operation.stage):'尚未提交'}<br>${t.operation?.receipt?.instanceId?esc(t.operation.receipt.instanceId):''}</div></div>${t.balanceCheck?.pendingQuote?'<p class="dialog-note">余额接口已连接，等待完整官方报价后判断是否充足；提交前会重新核对。</p>':t.balanceCheck?`<p class="dialog-note">最近余额预检：可用 ¥${esc(t.balanceCheck.available)} / 所需 ¥${esc(t.balanceCheck.required)}，按${t.balanceCheck.basis==='limits'?'价格上限':'实际报价'}及预计 ${esc(t.balanceCheck.hours)} 小时估算，${t.balanceCheck.includeVouchers?'含':'不含'}代金券。预检于 ${time(t.balanceCheck.checkedAt,true)}。</p>`:''}${t.lastError?`<div class="notice">${esc(t.lastError)}</div>`:''}${(t.hostCooldowns||[]).some(r=>r.until>appState.now)?`<p class="dialog-note">暂不选择的主机（最近被平台拒绝下单，到时自动恢复）：${(t.hostCooldowns||[]).filter(r=>r.until>appState.now).map(r=>esc(r.hostNumber||r.hostId)+' 约 '+Math.max(1,Math.ceil((r.until-appState.now)/60000))+' 分钟后，'+esc(r.reason)).join('；')}</p>`:''}${t.quote?`<p class="dialog-note">最后报价：配置 ¥${t.quote.hourly}/时，磁盘 ¥${t.quote.storageDaily}/日，额外扩容 ${t.quote.extraDiskGB} GB。报价不是总消费封顶；任务完成后云端实例会持续运行。</p>`:''}<div class="detail-actions">${ACTIVE.includes(t.state)?`<button class="button small" data-command="pause" data-id="${t.id}">暂停检查</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="button small" data-command="resume" data-id="${t.id}">恢复检查</button>`:''}${!['completed','cancelled'].includes(t.state)?`<button class="button small danger" data-command="cancel" data-id="${t.id}">停止本地任务</button>`:''}</div>${t.operation&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<form class="inline-form" id="attach-form"><label>核对 AutoDL 后，填写此次创建的目标实例 ID<input name="instanceId" placeholder="目标完整 ID，不是源实例" required></label><button class="button small" type="submit">校验并绑定</button></form>`:''}${t.operation&&!t.operation.receipt?.instanceId&&['click_started','accepted'].includes(t.operation.stage)&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<div class="notice"><p>没有可绑定的新实例？程序可重新读取当前账号的完整实例列表：全部都是提交前已有的实例时，才确认这次点击没有创建实例并清除提交记录，之后可恢复任务或新建同型号任务。点击后至少等待2分钟再核对。</p><button type="button" class="button small" data-command="recheck" data-id="${t.id}">重新核对实例列表</button></div>`:''}${t.operation?.receipt&&c.mode==='clone'&&c.copyDataDisk!==false&&['attention','verifying','paused'].includes(t.state)?`<div class="notice"><p>若页面没有明确的复制完成状态，请登录目标实例确认数据盘文件完整，再点下方按钮。不要仅凭开机成功确认。</p><label class="check-label"><input type="checkbox" id="data-confirmed">我已检查目标数据盘，数据复制完整</label><button type="button" class="button small" data-command="verify-data" data-id="${t.id}">提交人工数据核验</button></div>`:''}<div class="logs"><h3>运行日志 <span class="count">${t.logs.length}</span></h3><div class="log-list">${[...t.logs].reverse().map(l=>`<div class="log ${esc(l.level)}" data-key="${esc(l.at+':'+l.message.slice(0,40))}"><time>${time(l.at)}</time><span>${esc(l.message)}</span></div>`).join('')}</div></div>`;
+  const html=`<div id="detail-state">${taskBadge(t)} 真实 AutoDL 任务 · ${c.action==='execute'?'发现后自动提交':'仅监测通知'}</div><div class="detail-grid"><div><small>候选配置</small>${esc(candidateText(c))}<br>${esc(taskCuda(t))}${t.operation?.resource ? '<br>已提交：'+esc(resourceText(t.operation.resource)) : ''}<br>${esc(c.regions.join('、'))}<br>${c.scheduledStartAt?'计划开始 '+scheduleDate.format(c.scheduledStartAt)+'<br>':''}${c.pollSeconds}s 检查间隔 · ${esc(scanLabel(c))}</div><div><small>${c.pricePolicy==='official'?'平台报价':'单价边界'}</small>${c.pricePolicy==='official'?(t.quote?`按平台报价：单卡 ¥${esc(t.quote.host?.price)}/时<br>配置 ¥${esc(t.quote.hourly)}/时，磁盘 ¥${esc(t.quote.storageDaily)}/日`:'按提交时的平台报价，等待完整报价'):`单卡 ≤ ¥${esc(c.maxGpuHourly)}/时<br>配置总价 ≤ ¥${esc(c.maxTotalHourly)}/时，磁盘 ≤ ¥${esc(c.maxStorageDaily)}/日`}</div><div><small>${c.mode==='clone'?'源实例':'基础镜像'}</small>${esc(c.mode==='clone'?c.sourceId:c.imagePath.join(' / ')||'待核对')}${c.mode==='clone'?(t.source?'<br>源实例 '+esc(t.source.gpuModel||'型号未知')+' × '+esc(t.source.gpuCount??'?')+' · '+esc(t.source.sourceCuda?'CUDA '+t.source.sourceCuda:'CUDA 待读取')+'（只读）':'')+'<br>'+(c.copyDataDisk!==false?'含数据盘复制':'仅系统盘，未复制数据盘'):''}</div><div><small>提交状态</small>${t.operation?esc({intent:'操作意图已保存',click_started:'已进入点击，结果需核对',accepted:'已提交，继续核对实例'}[t.operation.stage]||t.operation.stage):'尚未提交'}<br>${t.operation?.receipt?.instanceId?esc(t.operation.receipt.instanceId):''}</div></div>${t.balanceCheck?.pendingQuote?'<p class="dialog-note">余额接口已连接，等待完整官方报价后判断是否充足；提交前会重新核对。</p>':t.balanceCheck?`<p class="dialog-note">最近余额预检：可用 ¥${esc(t.balanceCheck.available)} / 所需 ¥${esc(t.balanceCheck.required)}，按${t.balanceCheck.basis==='limits'?'价格上限':'实际报价'}及预计 ${esc(t.balanceCheck.hours)} 小时估算，${t.balanceCheck.includeVouchers?'含':'不含'}代金券。预检于 ${time(t.balanceCheck.checkedAt,true)}。</p>`:''}${t.lastError?`<div class="notice">${esc(t.lastError)}</div>`:''}${(t.hostCooldowns||[]).some(r=>r.until>appState.now)?`<p class="dialog-note">暂不选择的主机（最近被平台拒绝下单，到时自动恢复）：${(t.hostCooldowns||[]).filter(r=>r.until>appState.now).map(r=>esc(r.hostNumber||r.hostId)+' 约 '+Math.max(1,Math.ceil((r.until-appState.now)/60000))+' 分钟后，'+esc(r.reason)).join('；')}</p>`:''}${t.quote?`<p class="dialog-note">最后报价：配置 ¥${t.quote.hourly}/时，磁盘 ¥${t.quote.storageDaily}/日，额外扩容 ${t.quote.extraDiskGB} GB。报价不是总消费封顶；任务完成后云端实例会持续运行。</p>`:''}<div class="detail-actions">${ACTIVE.includes(t.state)?`<button class="button small" data-command="pause" data-id="${t.id}">暂停检查</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="button small" data-command="resume" data-id="${t.id}">恢复检查</button>`:''}${!['completed','cancelled'].includes(t.state)?`<button class="button small danger" data-command="cancel" data-id="${t.id}">停止本地任务</button>`:''}</div>${t.operation&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<form class="inline-form" id="attach-form"><label>核对 AutoDL 后，填写此次创建的目标实例 ID<input name="instanceId" placeholder="目标完整 ID，不是源实例" required></label><button class="button small" type="submit">校验并绑定</button></form>`:''}${t.operation&&!t.operation.receipt?.instanceId&&['click_started','accepted'].includes(t.operation.stage)&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<div class="notice"><p>没有可绑定的新实例？程序可重新读取当前账号的完整实例列表：全部都是提交前已有的实例时，才确认这次点击没有创建实例并清除提交记录，之后可恢复任务或新建同型号任务。点击后至少等待2分钟再核对。</p><button type="button" class="button small" data-command="recheck" data-id="${t.id}">重新核对实例列表</button></div>`:''}${t.operation?.receipt&&c.mode==='clone'&&c.copyDataDisk!==false&&['attention','verifying','paused'].includes(t.state)?`<div class="notice"><p>若页面没有明确的复制完成状态，请登录目标实例确认数据盘文件完整，再点下方按钮。不要仅凭开机成功确认。</p><label class="check-label"><input type="checkbox" id="data-confirmed">我已检查目标数据盘，数据复制完整</label><button type="button" class="button small" data-command="verify-data" data-id="${t.id}">提交人工数据核验</button></div>`:''}<div class="logs"><h3>运行日志 <span class="count">${t.logs.length}</span></h3><div class="log-list">${[...t.logs].reverse().map(l=>`<div class="log ${esc(l.level)}" data-key="${esc(l.at+':'+l.message.slice(0,40))}"><time>${time(l.at)}</time><span>${esc(l.message)}</span></div>`).join('')}</div></div>`;
   const content=$('#detail-content');if(content.dataset.html===html)return;
   // 记下日志区里看到的第一条，重写后把它放回同一位置；位于最上方时保持在最上方，便于看到新日志。
   const dialog=$('#task-dialog'),oldList=content.querySelector('.log-list'),dialogTop=dialog.scrollTop;
@@ -425,6 +435,22 @@ function taskPayload(form=$('#task-form')) {
   for(const key of ['paidConsent','copyDataDisk','balanceGuard','includeVouchers']) data[key]=form.elements[key].checked;
   return data;
 }
+function taskCreationPayload() {
+  const data=taskPayload();
+  if($('#schedule-enabled').checked)data.scheduledStartAt=startSchedule.timestamp;
+  return data;
+}
+async function submitTask(data) {
+  if('scheduledStartAt' in data) {
+    if(!data.scheduledStartAt)throw Error('请选择定时启动的时间');
+    if(data.scheduledStartAt<=Date.now()) {
+      startSchedule.update();
+      throw Error('原定启动时间已过，请核对新的预计时间后重新创建。');
+    }
+    if(appState.server?.supportsScheduledStart!==true)throw Error('当前后台不支持定时启动，请先重启新版 GPU Lounge。');
+  }
+  return api('/api/tasks',data);
+}
 function showTaskConflict(error, data) {
   const identity=value=>String(value||'').toUpperCase().replace(/[\s_-]/g,'');
   const previous=appState.tasks.find(t=>t.config.mode===data.mode
@@ -438,6 +464,7 @@ function showTaskConflict(error, data) {
   $('#conflict-old').textContent=conflict.name+' · '+(STATES[conflict.state]||conflict.state)+' · '+conflict.gpuModel+' · '+(conflict.cuda?'CUDA '+conflict.cuda:'CUDA 跟随源实例')+' · '+(conflict.regions||[]).join(' / ');
   $('#conflict-error').textContent=conflict.lastError?'旧任务原因：'+conflict.lastError:conflict.hasOperation?'旧任务已有提交记录。':'旧任务尚未提交。';
   $('#conflict-current').textContent=(data.mode==='clone'?'迁移克隆':'新建实例')+' · '+candidateText(data)+' · '+(data.mode==='clone'?'CUDA 跟随源实例':'CUDA '+data.cuda)+' · '+data.regions.join(' / ')+(data.action==='execute'?'；符合条件后按当前授权自动提交并开机。':'；仅监测库存并通知。');
+  if(data.scheduledStartAt)$('#conflict-current').textContent+=' 计划开始 '+scheduleDate.format(data.scheduledStartAt)+'。';
   $('#conflict-help').textContent=!error.conflict?'当前后台仍使用旧版任务接口。请正常停止旧后台，在项目目录运行 npm.cmd start，再刷新页面；当前表单会在关闭此弹窗后保留。'
     :conflict.replaceable?'可以保留当前配置并重建。新配置、源实例及余额校验通过后，旧任务才会停止；原配置和日志继续保留。'
     :conflict.hasOperation?'原任务有一次结果不明的提交。请先到 AutoDL 核对：已创建就在原任务中绑定目标实例；确认没有创建，在原任务中点“重新核对实例列表”清除记录后再新建。停止本地任务不会撤销云端租用，也不会清除提交记录。'
@@ -449,19 +476,20 @@ function showTaskConflict(error, data) {
   if(!$('#task-conflict-dialog').open)$('#task-conflict-dialog').showModal();
 }
 async function taskCreated(replaced=false) {
+  startSchedule.reset();
   toast(replaced?'旧任务已停止，新任务已按当前配置建立':'任务已建立，请保持服务与电脑运行');
   document.querySelector('[data-view=queue]').click();
   await refresh();
 }
 $('#task-form').addEventListener('submit',async e=>{
-  e.preventDefault();const form=e.target,button=$('#submit-task'),data=taskPayload(form);
+  e.preventDefault();const button=$('#submit-task'),data=taskCreationPayload();
   if(!data.gpuModel || data.candidates?.some(c=>!c.gpuModel)){toast(data.candidates?'请为每项候选选择 GPU 型号，或填写其他型号':'请选择 GPU 精确型号，或填写其他型号',true);return;}
   if(!data.regions.length){toast('请至少选择一个地区',true);return;}
   if(appState.browser?.session?.state!=='ready'||!appState.browser.session.browserOpen){
     toast('请先登录 AutoDL 并点击“检查登录状态”，确认会话可用后再开始真实监测。',true);focusLogin();return;
   }
   if(currentMode==='create'&&!window.imageSelectionReady?.()){toast('请同步官方镜像，并完成框架、版本、Python 和 CUDA 的四级选择',true);return;}
-  button.disabled=true;try{await api('/api/tasks',data);await taskCreated();}catch(error){if(error.code==='DUPLICATE')showTaskConflict(error,data);else toast(error.message,true);}finally{button.disabled=false;}
+  button.disabled=true;try{await submitTask(data);await taskCreated();}catch(error){if(error.code==='DUPLICATE')showTaskConflict(error,data);else toast(error.message,true);}finally{button.disabled=false;}
 });
 document.addEventListener('click',e=>{const detail=e.target.closest('[data-detail]');if(detail){openDetail(detail.dataset.detail);return;}const command=e.target.closest('[data-command]');if(command)void perform(command.dataset.command,command.dataset.id);});
 $('#close-dialog').addEventListener('click',()=>{$('#task-dialog').close();detailId=null;});
@@ -477,10 +505,10 @@ $('#conflict-view').addEventListener('click',async()=>{
 $('#replace-task').addEventListener('click',async()=>{
   if(conflictBusy||!pendingConflict?.conflict.replaceable)return;
   const pending=pendingConflict;
-  if(JSON.stringify(taskPayload())!==pending.signature){$('#task-conflict-dialog').close();toast('配置已变化，请按当前配置重新提交',true);return;}
+  if(JSON.stringify(taskCreationPayload())!==pending.signature){$('#task-conflict-dialog').close();toast('配置已变化，请按当前配置重新提交',true);return;}
   conflictBusy=true;$('#replace-task').disabled=true;$('#conflict-close').disabled=true;$('#conflict-view').disabled=true;
   try{
-    await api('/api/tasks',{...pending.data,replaceTaskId:pending.conflict.id});
+    await submitTask({...pending.data,replaceTaskId:pending.conflict.id});
     $('#task-conflict-dialog').close();await taskCreated(true);
   }catch(error){
     if(error.code==='DUPLICATE')showTaskConflict(error,pending.data);
@@ -494,8 +522,8 @@ $('#logout-browser').addEventListener('click',()=>{$('#logout-clear-credentials'
 $('#logout-cancel').addEventListener('click',()=>$('#logout-dialog').close());
 $('#confirm-logout').addEventListener('click',async()=>{const button=$('#confirm-logout');button.disabled=true;try{await browserCommand('logout',{clearCredentials:$('#logout-clear-credentials').checked});}finally{button.disabled=false;}});
 $('#settings-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.target,data=Object.fromEntries(new FormData(form));data.rememberCredentials=form.elements.rememberCredentials.checked;data.webhookEnabled=form.elements.webhookEnabled.checked;data.wechatEnabled=form.elements.wechatEnabled.checked;try{const result=await api('/api/notifications/settings',data);initialSettings=false;toast(result.message);await refresh();}catch(error){toast(error.message,true);}});
-$('#desktop-notify').addEventListener('click',async()=>{if(!('Notification'in window)){toast('当前浏览器不支持桌面通知，请配置微信或 Webhook',true);return;}const result=await Notification.requestPermission();toast(result==='granted'?'桌面提醒已开启，请保持本页面打开':'未启用桌面通知，站内消息仍会保留');});
-function tickClock(){$('#clock').textContent=new Date().toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}
+$('#desktop-notify').addEventListener('click',async()=>{if(!window.macDesktop && !('Notification' in window)){toast('当前浏览器不支持桌面通知，请配置微信或 Webhook',true);return;}const result=window.macDesktop ? await window.macDesktop.requestNotifications() : await Notification.requestPermission();toast(result==='granted'?'桌面提醒已开启，请保持本页面打开':'未启用桌面通知，站内消息仍会保留');});
+function tickClock(){const now=new Date();$('#clock').textContent=now.toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});startSchedule.renderPreview(now);}
 regions();updateForm();renderBrowser();tickClock();void refresh();setInterval(()=>void refresh({background:true}),2000);setInterval(tickClock,30000);
 
 $('#go-account').addEventListener('click',focusLogin);
@@ -512,12 +540,12 @@ document.querySelector('[data-view=queue]').addEventListener('click', () => {
 $('#continue-task').addEventListener('click',async()=>{
   if(conflictBusy||!pendingConflict)return;
   const pending=pendingConflict;
-  if(JSON.stringify(taskPayload())!==pending.signature){$('#task-conflict-dialog').close();toast('配置已变化，请按当前配置重新提交',true);return;}
+  if(JSON.stringify(taskCreationPayload())!==pending.signature){$('#task-conflict-dialog').close();toast('配置已变化，请按当前配置重新提交',true);return;}
   if(!confirm('继续会把原任务标记为手动完成，并跳过该任务的重复创建检查。原提交记录保留。新任务可能再次租用 GPU 并产生额外费用，确认继续？'))return;
   conflictBusy=true;
   for(const id of ['continue-task','replace-task','conflict-close','conflict-view'])$('#'+id).disabled=true;
   try {
-    await api('/api/tasks',{...pending.data,completeTaskId:pending.conflict.id,confirmed:true,expectedUpdatedAt:pending.conflict.updatedAt});
+    await submitTask({...pending.data,completeTaskId:pending.conflict.id,confirmed:true,expectedUpdatedAt:pending.conflict.updatedAt});
     $('#task-conflict-dialog').close();
     await taskCreated();
   } catch(error) {

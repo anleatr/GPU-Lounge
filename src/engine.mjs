@@ -70,7 +70,10 @@ export class Engine {
           : unclear ? '服务重启：保留点击结果不明的提交记录，将在点击约2分钟后自动核对实例列表，绝不重复创建'
           : '服务重启：保留提交记录，需先核对目标实例，绝不重复创建');
         if (!known && !unclear) this.alert(t, 'restart-reconcile', '服务重启，检测到先前的提交记录，请核对或绑定目标实例');
-      } else this.store.patch(t, { state: 'watching', nextCheckAt: this.clock() });
+      } else if (t.state !== 'queued' || t.config.scheduledStartAt == null) {
+        // 定时任务首次检查前沿用已保存的 nextCheckAt，重启不会提前启动或重算监测时长。
+        this.store.patch(t, { state: 'watching', nextCheckAt: this.clock() });
+      }
     }
   }
   start() { if (!this.timer) this.timer = setInterval(() => this.tick().catch(e => console.error(redact(messageOf(e)))), 500); }
@@ -141,7 +144,7 @@ export class Engine {
     if (!this.stopping) void this.notifier.flush().catch(e => console.error(redact(messageOf(e))));
   }
   async step(t) {
-    if(t.config.provider!=='autodl') return;
+    if(t.config.provider!=='autodl' || (t.state === 'queued' && t.config.scheduledStartAt > this.clock())) return;
     const resources = taskResources(t.config);
     const start = t.nextResourceIndex ?? 0;
     for (let offset = 0; offset < resources.length; offset++) {
@@ -403,8 +406,11 @@ export class Engine {
       if (t.operation && !t.operation.receipt) fail('RECONCILE', '请先核对并绑定目标实例，提交记录仍被保留');
       // 拒绝证据（30 分钟内的延迟创建保护）不随恢复清除；只把用户已核对过的那几台延迟实例记为已知。
       // 已提交的任务恢复后重新等待 30 分钟，不会刚恢复就再次超时。
-      this.store.patch(t, { state: t.operation ? 'verifying' : 'watching', nextCheckAt: this.clock(),
-        deadlineAt: this.clock() + t.config.timeoutMinutes * 60000, lastError: null, retryStreak: 0, unclearStreak: 0,
+      const now = this.clock();
+      const waiting = !t.operation && t.attempts === 0 && t.config.scheduledStartAt > now;
+      const nextCheckAt = waiting ? t.config.scheduledStartAt : now;
+      this.store.patch(t, { state: t.operation ? 'verifying' : waiting ? 'queued' : 'watching', nextCheckAt,
+        deadlineAt: nextCheckAt + t.config.timeoutMinutes * 60000, lastError: null, retryStreak: 0, unclearStreak: 0,
         submitRejections: carryRejections(t, this.clock()), lateInstanceIds: null, ...(t.operation ? { verifySince: this.clock() } : {}),
         notifyEpoch: (t.notifyEpoch || 0) + 1 });
       this.store.log(t, 'info', '已恢复任务');

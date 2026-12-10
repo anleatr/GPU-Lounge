@@ -11,6 +11,17 @@ import { normalizeConfig } from '../src/config.mjs';
 import { SyntheticAdapter } from '../tests/fixtures/synthetic-adapter.mjs';
 import { seedGpuCatalog } from '../tests/fixtures/gpu-catalog.mjs';
 
+async function assertPickerFits(picker,width) {
+  const fits=await picker.evaluate(node=>{
+    const buttons=[...node.querySelectorAll('button')].filter(button=>button.getClientRects().length);
+    return node.scrollWidth<=node.clientWidth+1 && node.scrollHeight<=node.clientHeight+1 && buttons.every(button=>{
+      const rect=button.getBoundingClientRect();
+      return rect.left>=-1 && rect.right<=window.innerWidth+1;
+    });
+  });
+  assert.ok(fits,'选时面板超出屏幕或需要滚动 '+width);
+}
+
 // 只使用临时目录和本地合成会话；引擎停用，不允许云端操作、模型调用或通知。
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'autodl-tasks-ui-isolated-'));
@@ -42,6 +53,13 @@ try {
   const form=page.locator('#task-form'),field=name=>form.locator('[name='+name+']'),dialog=page.locator('#task-conflict-dialog');
   assert.equal(await page.locator('#advanced-settings').evaluate(node=>node.open),false);
   assert.equal(await page.locator('#submit-task').textContent(),'创建任务');
+  const schedule=page.getByLabel('定时启动监测');
+  const hour=form.locator('#scheduled-hour'), minute=form.locator('#scheduled-minute');
+  const preview=form.locator('#schedule-preview');
+  const pickerToggle=form.locator('#schedule-picker-toggle'), picker=form.locator('#schedule-picker');
+  assert.equal(await schedule.isChecked(),false);
+  assert.equal(await hour.isDisabled(),true);
+  assert.equal(await minute.isDisabled(),true);
   assert.equal(await page.locator('#pricing-card').isVisible(),false);
   await page.locator('#advanced-settings > summary').click();
   await selectSyntheticImage(page);await field('gpuModel').selectOption('RTX 4090');await field('pollSeconds').fill('1');await field('extraDiskGB').fill('50');
@@ -53,7 +71,94 @@ try {
   await page.locator('#conflict-close').click();assert.equal(await field('pollSeconds').inputValue(),'1');assert.equal(await field('extraDiskGB').inputValue(),'50');assert.equal(await field('paidConsent').isChecked(),true);
   await page.locator('#submit-task').click();await dialog.waitFor({state:'visible'});await page.locator('#conflict-view').click();await page.locator('#task-dialog').waitFor({state:'visible'});
   assert.match(await page.locator('#detail-content').textContent(),/13\.0.*失效/);await page.locator('#close-dialog').click();
+  assert.ok(posts.every(post=>!('scheduledStartAt' in post)));
+  const noon=await page.evaluate(()=>new Date().setHours(12,0,0,0));
+  await page.clock.setFixedTime(new Date(noon));
+  await schedule.check();
+  const beforeSchedule=posts.length;
+  await page.locator('#submit-task').click();
+  assert.equal(await hour.evaluate(input=>input.validity.valueMissing),true);
+  assert.equal(posts.length,beforeSchedule);
+  assert.equal(await form.locator('input[type=time]:visible').count(),0);
+  await hour.fill('7');
+  await hour.blur();
+  assert.equal(await hour.inputValue(),'07');
+  assert.equal(await minute.evaluate(input=>input.validity.valueMissing),true);
+  await minute.fill('3');
+  await minute.blur();
+  assert.equal(await minute.inputValue(),'03');
+  assert.match(await preview.textContent(),/明天.*07:03/);
+  await hour.fill('24');
+  await page.locator('#submit-task').click();
+  assert.equal(await hour.evaluate(input=>input.validity.valid),false);
+  await hour.fill('14');
+  for (const value of ['60','ab']) {
+    await minute.fill(value);
+    await page.locator('#submit-task').click();
+    assert.equal(await minute.evaluate(input=>input.validity.valid),false);
+    assert.equal(posts.length,beforeSchedule);
+  }
+  await minute.evaluate(input=>{
+    const clipboardData=new DataTransfer();
+    clipboardData.setData('text/plain','23:47');
+    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+  });
+  assert.equal(await hour.inputValue(),'23');
+  assert.equal(await minute.inputValue(),'47');
+  assert.match(await preview.textContent(),/今天.*23:47/);
+  await hour.fill('14');
+  await minute.fill('30');
+  assert.match(await preview.textContent(),/今天.*14:30/);
+  const pastStart=await page.evaluate(()=>new Date().setHours(14,31,0,0));
+  await page.clock.setFixedTime(new Date(pastStart));
+  await page.locator('#submit-task').click();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('原定启动时间已过'));
+  assert.equal(posts.length,beforeSchedule);
+  assert.match(await preview.textContent(),/明天.*14:30/);
+  await page.clock.setFixedTime(new Date(noon));
+  await pickerToggle.focus();
+  await pickerToggle.press('Enter');
+  assert.equal(await picker.isVisible(),true);
+  assert.deepEqual(await picker.locator('[data-hour]:visible').evaluateAll(buttons=>buttons.map(button=>button.dataset.hour)),
+    Array.from({length:24},(_,index)=>String(index).padStart(2,'0')));
+  const hourChoice=picker.locator('button[data-hour="09"]');
+  const minuteChoice=picker.locator('button[data-minute="15"]');
+  for (const width of [320,390]) {
+    await page.setViewportSize({width,height:780});
+    await form.locator('#schedule-hour-tab').click();
+    assert.equal(await hourChoice.isVisible(),true);
+    await assertPickerFits(picker,width);
+    await form.locator('#schedule-minute-tab').click();
+    assert.equal(await minuteChoice.isVisible(),true);
+    await assertPickerFits(picker,width);
+  }
+  await page.setViewportSize({width:1440,height:1080});
+  await form.locator('#schedule-hour-tab').click();
+  await hourChoice.click();
+  assert.equal(await minuteChoice.isVisible(),true);
+  assert.deepEqual(await picker.locator('[data-minute]:visible').evaluateAll(buttons=>buttons.map(button=>button.dataset.minute)),
+    Array.from({length:12},(_,index)=>String(index*5).padStart(2,'0')));
+  await minuteChoice.focus();
+  await minuteChoice.press('Enter');
+  assert.equal(await picker.isHidden(),true);
+  assert.equal(await hour.inputValue(),'09');
+  assert.equal(await minute.inputValue(),'15');
+  assert.match(await preview.textContent(),/明天.*09:15/);
+  await pickerToggle.click();
+  await schedule.uncheck();
+  await schedule.check();
+  assert.equal(await picker.isHidden(),true);
+  assert.match(await preview.textContent(),/明天.*09:15/);
+  const expectedStart=await page.evaluate(()=>{const date=new Date();date.setDate(date.getDate()+1);return date.setHours(9,15,0,0);});
+  await page.evaluate(()=>{
+    appState.server.supportsScheduledStart=false;
+    document.querySelector('#task-form').requestSubmit();
+    appState.server.supportsScheduledStart=true;
+  });
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('不支持定时启动'));
+  assert.equal(posts.length,beforeSchedule);
   await page.locator('#submit-task').click();await dialog.waitFor({state:'visible'});
+  assert.match(await page.locator('#conflict-current').textContent(),/计划开始.*09:15/);
   for(const width of [1440,390,320]){
     await page.setViewportSize({width,height:1080});
     assert.equal(await dialog.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,'弹窗溢出 '+width);
@@ -64,6 +169,18 @@ try {
   const next=app.store.tasks()[0];assert.equal(old.state,'cancelled');assert.equal(old.replacedBy,next.id);assert.equal(next.replacesTaskId,old.id);
   assert.equal(next.config.cuda,'12.1');assert.equal(next.config.pollSeconds,1);assert.equal(next.config.extraDiskGB,50);assert.equal(next.config.action,'execute');assert.equal(next.config.paidConsent,true);assert.equal(next.operation,null);
   assert.equal(posts.at(-1).replaceTaskId,old.id);assert.equal(posts.at(-1).pollSeconds,'1');
+  assert.equal(posts.at(-1).scheduledStartAt,expectedStart);
+  assert.equal(next.config.scheduledStartAt,expectedStart);
+  const scheduledCard=page.locator('[data-task-id="'+next.id+'"]');
+  assert.match(await scheduledCard.innerText(),/待定时启动/);
+  assert.match(await scheduledCard.innerText(),/计划开始.*09:15/);
+  assert.equal(await page.locator('#metric-active').innerText(),'0');
+  assert.equal(await schedule.isChecked(),false);
+  assert.equal(await hour.inputValue(),'');
+  assert.equal(await minute.inputValue(),'');
+  assert.equal(await hour.isDisabled(),true);
+  assert.equal(await minute.isDisabled(),true);
+  await page.clock.setFixedTime(new Date());
 
   await page.locator('#queue-panel').waitFor();
   await page.locator('[data-view=dashboard]').click();
@@ -114,7 +231,7 @@ try {
   assert.equal(after.key,before.key,JSON.stringify({before,after}));assert.ok(after.scrollTop>=before.scrollTop,JSON.stringify({before,after}));
   await page.locator('#close-dialog').click();
   assert.equal(app.store.data.notifications.length,0);assert.equal(forbiddenCalls,0);assert.deepEqual(blocked,[]);assert.deepEqual(errors,[]);
-  console.log('任务界面通过：旧 CUDA 错误定位、当前表单保留、查看日志、显式重建、提交保护、旧后台提示、已停止不明提交的重新核对与清除后新建、320～1440px 弹窗布局；独立任务队列页面滚动、收起后刷新仍保持；详情日志往下翻时刷新与新增日志不会弹回最上面；无云端操作或通知。');
+  console.log('任务界面通过。已验证定时时间输入、粘贴、点选、窄屏布局和预约日期，并检查任务冲突处理、旧后台兼容、队列及日志滚动。仅使用本地合成任务。');
 } finally {
   await browser?.close();await app?.close();const target=path.resolve(dir);
   assert.equal(path.dirname(target),path.resolve(os.tmpdir()));assert.ok(path.basename(target).startsWith('autodl-tasks-ui-isolated-'));fs.rmSync(target,{recursive:true,force:true});

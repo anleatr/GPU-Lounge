@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { testSecretProtector } from './fixtures/secret-protector.mjs';
 import { Store } from '../src/store.mjs';
 import { Engine } from '../src/engine.mjs';
 import { SyntheticAdapter } from './fixtures/synthetic-adapter.mjs';
@@ -10,7 +11,8 @@ export function fixture(t, input = {}, { adapter: suppliedAdapter } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autodl-isolated-test-'));
   let now = Date.now();
   const clock = () => now;
-  const store = new Store(dir, {clock});
+  const secretProtector = testSecretProtector();
+  const store = new Store(dir, {clock, secretProtector});
   const {availableAfter,copyFailure,...taskInput}=input;
   const task = store.create(testConfig({action:'execute',paidConsent:true,...taskInput}));
   const adapter = suppliedAdapter || new SyntheticAdapter({clock,availableAfter,copyFailure});
@@ -24,7 +26,7 @@ export function fixture(t, input = {}, { adapter: suppliedAdapter } = {}) {
     if (!resolved.startsWith(parent) || !path.basename(resolved).startsWith('autodl-isolated-test-')) throw Error('invalid isolated cleanup target');
     fs.rmSync(resolved,{recursive:true,force:true});
   });
-  return {dir,store,task,adapter,engine,clock,notifier,get submissions(){return submissions;},
+  return {dir,store,task,adapter,engine,clock,notifier,secretProtector,get submissions(){return submissions;},
     advance(ms){now+=ms;},async due(ms=25000){now+=ms;await engine.tick();}};
 }
 export function gate() {let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}

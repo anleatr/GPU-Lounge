@@ -1,12 +1,14 @@
 import { taskResources } from '../config.mjs';
 import path from 'node:path';
+import os from 'node:os';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { AppError, fail, redact, messageOf } from '../errors.mjs';
 import { gpuKey, archCudaProblem, candidateReasons, verifyQuote, requiredDiskGB, wantsDataDisk } from '../matching.mjs';
-import { parseHostRow, parseInstanceRow, parseQuoteText, parseGpuStockLabel } from './dom.mjs';
+import { parseHostRow, parseInstanceRow, readInstanceRows, parseQuoteText, parseGpuStockLabel } from './dom.mjs';
 import { SESSION_DETAILS, classifySessionSnapshot, readSessionSnapshot, readAccountName, isNetworkAccessDenied } from './autodl-session.mjs';
-import { validateCloneSource } from '../instances.mjs';
+import { validateCloneSource, canReadInstanceSsh, normalizeInstanceSshCommand } from '../instances.mjs';
+import { readSshLoginCell } from './instance-ssh.mjs';
 import { IMAGE_LEVELS, normalizeImagePrefix, imageLabel, imageCuda, exactImagePath } from '../images.mjs';
 const BASE = 'https://www.autodl.com';
 const LIST = `${BASE}/console/instance/list`;
@@ -171,6 +173,14 @@ export class AutoDLBrowserAdapter {
   }
   async launchChannel(chromium) {
     if (process.env.AUTODL_BROWSER_CHANNEL) return { channel: process.env.AUTODL_BROWSER_CHANNEL };
+    if (process.platform === 'darwin') {
+      for (const name of ['Google Chrome', 'Microsoft Edge']) {
+        for (const apps of ['/Applications', path.join(os.homedir(), 'Applications')]) {
+          const executablePath = path.join(apps, name + '.app', 'Contents', 'MacOS', name);
+          try { await fs.access(executablePath, fs.constants.X_OK); return { executablePath }; } catch {}
+        }
+      }
+    }
     try { await fs.access(chromium.executablePath()); return {}; } catch {}
     // 优先复用已安装的 Edge，避免首次运行时自动下载大型浏览器组件。
     if (process.platform === 'win32') {
@@ -195,7 +205,7 @@ export class AutoDLBrowserAdapter {
       } catch (e) {
         this.setSession('error');
         throw new AppError('BROWSER', /Executable.*exist|browser.*install/i.test(e.message)
-          ? '浏览器组件尚未安装，请运行 npm run browser:install 后重试；也可按 README 使用已安装的 Edge'
+          ? (process.platform === 'darwin' ? '请将 Google Chrome 或 Microsoft Edge 安装到“应用程序”，再点击打开登录。' : '浏览器组件尚未安装，请运行 npm run browser:install 后重试；也可按 README 使用已安装的 Edge')
           : '无法启动专用浏览器；请确认没有另一进程占用 .runtime/browser-profile');
       }
       const context = this.context;
@@ -400,26 +410,31 @@ export class AutoDLBrowserAdapter {
     }
     fail('CHECKBOX_STATE', '复选框“' + name + '”' + (uncertain ? '点击时页面已变化，' : '') + '未按要求' + want + '（等待 ' + Math.round(this.checkboxTimeoutMs / 1000) + ' 秒后' + describe(rows) + '）；本次未提交', LIMITED_RETRY);
   }
-  async readInstancePage(expectedModel = '') {
-    const texts = await this.page.locator('table tbody tr').allInnerTexts();
-    const nonempty = texts.filter(text => text.trim());
+  async readInstancePage(expectedModel = '', includeNames = false) {
+    const rows = await this.page.locator('table tbody tr').evaluateAll(readInstanceRows, includeNames);
+    const texts = rows.map(row => row.text);
+    const nonempty = rows.filter(row => row.text.trim());
     if (!nonempty.length) {
       const emptyLabels = await this.page.locator('.el-table__empty-text:visible').allInnerTexts();
       if (!emptyLabels.some(text => /^(?:暂无数据|暂无实例|暂无记录|无数据)$/.test(text.trim())))
         throw new AppError('LIST_LOADING', '实例列表尚无可核实的内容或空态，稍后重新读取，不会以空基线提交', { retryable: true });
       return { texts, instances: [] };
     }
-    const instances = nonempty.map(text => parseInstanceRow(text, expectedModel));
+    const instances = nonempty.map(row => {
+      const instance = parseInstanceRow(row.text, expectedModel);
+      if (instance && row.name && row.nameId === instance.id) instance.name = row.name;
+      return instance;
+    });
     if (instances.some(instance => !instance))
       fail('DOM_CHANGED', '实例列表包含无法识别的行，已停止以免漏记提交前实例；请核对 AutoDL 页面');
     return { texts, instances };
   }
   // settled：调用方刚完成导航与加载等待时，跳过第一次重复等待。
-  async scanInstances(expectedModel = '', { settled = false } = {}) {
+  async scanInstances(expectedModel = '', { settled = false, includeNames = false } = {}) {
     const rows = new Map();
     for (let turn = 0; turn < 100; turn++) {
       if (turn || !settled) { await this.settle(); await this.checkPage(); }
-      const { texts, instances } = await this.readInstancePage(expectedModel);
+      const { texts, instances } = await this.readInstancePage(expectedModel, includeNames);
       // 同一页两行读成同一个实例 ID（例如实例名称或备注长得像实例 ID）：分不清是哪一行，可能漏掉新实例，停止对账，不按“未创建”处理。
       const page = new Map();
       for (const info of instances) {
@@ -436,7 +451,36 @@ export class AutoDLBrowserAdapter {
     }
     fail('PAGE_LIMIT', '实例分页超过100页，请缩小账号中的实例规模后检查');
   }
-  async instances(expectedModel = '') { await this.goto(LIST); return this.scanInstances(expectedModel); }
+  async instances(expectedModel = '', { includeNames = false } = {}) {
+    await this.goto(LIST);
+    return this.scanInstances(expectedModel, { includeNames });
+  }
+  async instanceSshCommand(instanceId) {
+    await this.browser();
+    const tab = await this.context.newPage();
+    try {
+      const view = Object.create(this, {
+        page: { value: tab },
+        browser: { value: async () => tab },
+        setSession: { value: (...args) => this.setSession(...args) },
+      });
+      const { row } = await view.findInstanceRow(instanceId);
+      const url = new URL(tab.url());
+      if (url.origin !== BASE || url.pathname.replace(/\/+$/, '') !== '/console/instance/list')
+        fail('SSH_UNAVAILABLE', '未在 AutoDL 实例列表中找到登录指令', { status:409 });
+      const text = await row.innerText();
+      const info = parseInstanceRow(text);
+      if (!info || info.ids.length !== 1 || info.id !== instanceId)
+        fail('SSH_UNAVAILABLE', '实例行的身份不明确，请同步实例后重试', { status:409 });
+      if (!canReadInstanceSsh(info))
+        fail('SSH_UNAVAILABLE', '此实例当前未处于运行状态，无法读取 SSH 指令', { status:409 });
+      const values = await row.evaluate(readSshLoginCell, text);
+      const commands = new Set(values.map(normalizeInstanceSshCommand).filter(Boolean));
+      if (commands.size !== 1)
+        fail('SSH_UNAVAILABLE', '未读到此实例唯一的 SSH 登录指令，请到 AutoDL 控制台查看', { status:409 });
+      return [...commands][0];
+    } finally { await tab.close().catch(() => {}); }
+  }
   async findInstanceRow(id, expectedModel = '') {
     await this.goto(LIST);
     for (let turn=0; turn<100; turn++) {

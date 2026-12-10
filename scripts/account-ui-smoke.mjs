@@ -16,8 +16,10 @@ import { gate } from '../tests/helpers.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'autodl-account-ui-isolated-'));
 const TOKEN='synthetic-ui-wallet-token-not-real';
+const sshCommand='ssh -p 12345 root@connect.test.seetacloud.com';
+const sshReads=[];
 const source={id:'syntheticsource-abcdef12',region:'北京B区',gpuModel:'A100 80GB',gpuCount:2,stopped:true,running:false};
-const errors=[],blocked=[],posts=[];let app,browser,calls=0,walletCalls=0,assets=3500,rows=[source,{...source,id:'syntheticrunning-abcdef12',running:true,stopped:false},{...source,id:'syntheticunknown-abcdef12',gpuModel:''}],forbiddenCalls=0;
+const errors=[],blocked=[],posts=[];let app,browser,calls=0,walletCalls=0,assets=3500,rows=[{...source,name:'轨迹预测器训练 <模型 A>'},{...source,id:'syntheticrunning-abcdef12',running:true,stopped:false},{...source,id:'syntheticunknown-abcdef12',gpuModel:''}],forbiddenCalls=0;
 const forbidden=async()=>{forbiddenCalls++;throw Error('账户测试不允许真实登录、提交、通知或模型请求');};
 async function checkMonitorDuringScan(page,app,adapter,task) {
  const entered=gate(),release=gate(),probe=adapter.probe.bind(adapter);
@@ -45,6 +47,7 @@ async function checkMonitorDuringScan(page,app,adapter,task) {
 }
 try {
  const autodl=Object.assign(new SyntheticAdapter(),{imageOptions:syntheticImageOptions,sessionStatus:()=>({state:'ready',browserOpen:true,label:'会话可用',message:'仅合成会话',checkedAt:1}),instances:async()=>{calls++;return rows;},login:forbidden,checkLogin:forbidden,logout:async()=>({message:'已退出合成会话'}),submit:forbidden,reconcile:forbidden});
+ autodl.instanceSshCommand=async id=>{sshReads.push(id);return sshCommand;};
  app=createApplication({runtimeDir:dir,startEngine:false,adapters:{autodl},aiOptions:{fetchImpl:forbidden},walletOptions:{fetchImpl:async()=>{walletCalls++;return new Response(JSON.stringify({code:'Success',data:{assets,voucher_balance:50000}}));}}});
  // 模拟上次“同步 AutoDL 型号”保存在本机的合成目录。
  seedGpuCatalog(app.store);
@@ -90,6 +93,33 @@ try {
  await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await field('gpuModel').selectOption('L20');await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await field('gpuCount').selectOption('1');await form.locator('[name=region][value="重庆A区"]').check();
  await page.locator('[data-view=account]').click();await page.locator('#sync-instances').click();await page.waitForFunction(()=>document.querySelectorAll('#account-instances .instance-row').length===3);
  assert.equal(calls,1);assert.equal(await page.locator('[data-source="syntheticrunning-abcdef12"]').isDisabled(),true);assert.equal(await page.locator('[data-source="syntheticunknown-abcdef12"]').isDisabled(),true);
+ const namedRow=page.locator('.instance-row').filter({has:page.locator('[data-source="'+source.id+'"]')});
+ assert.equal(await namedRow.locator('strong').textContent(),'轨迹预测器训练 <模型 A>');
+ assert.ok((await namedRow.textContent()).includes(source.id));
+ assert.ok((await namedRow.textContent()).includes(source.gpuModel));
+ const sshRow=page.locator('.instance-row').filter({has:page.locator('[data-source="syntheticrunning-abcdef12"]')});
+ const copySsh=sshRow.getByRole('button',{name:'复制 SSH 指令'});
+ await sshRow.getByRole('button',{name:'获取 SSH 指令'}).waitFor();
+ assert.equal(await page.locator('[data-instance-ssh]').count(),1);
+ assert.deepEqual(sshReads,[]);
+ await sshRow.getByRole('button',{name:'获取 SSH 指令'}).click();await copySsh.waitFor();
+ assert.deepEqual(sshReads,['syntheticrunning-abcdef12']);
+ assert.equal(await sshRow.locator('.instance-ssh code').textContent(),sshCommand);
+ await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.copiedSsh=value;}}}));
+ await copySsh.click();
+ assert.equal(await page.evaluate(()=>window.copiedSsh),sshCommand);
+ await page.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw new Error('clipboard unavailable');};});
+ await copySsh.click();
+ await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Ctrl+C'));
+ assert.equal(await page.evaluate(()=>getSelection().toString()),sshCommand);
+ const runningRow=rows[1];
+ rows[1]={...runningRow,running:false,stopped:true};
+ await page.locator('#sync-instances').click();
+ await sshRow.getByText('北京B区 · 已关机').waitFor();
+ assert.equal(await sshRow.locator('code').count(),0);
+ assert.equal(await sshRow.locator('[data-instance-ssh]').count(),0);
+ assert.deepEqual(sshReads,['syntheticrunning-abcdef12']);
+ rows[1]=runningRow;
  await page.locator('[data-view=dashboard]').click();await page.locator('[data-mode=clone]').click();await page.locator('[data-view=dashboard]').click();await page.locator('#advanced-settings').evaluate(node=>node.open=true);await field('sourceId').selectOption(source.id);
  // 克隆不填写 CUDA（随源实例环境）；地区锁定，型号和数量默认取源实例、可以更换。
  assert.equal(await field('cuda').inputValue(),'');assert.equal(await field('cuda').evaluate(n=>n.type==='hidden'&&!n.required),true);
@@ -164,7 +194,7 @@ try {
  await page.locator('[data-view=account]').click();await page.locator('#logout-browser').click();assert.equal(await page.locator('#logout-dialog').isVisible(),true);await page.locator('#logout-cancel').click();assert.equal(await page.locator('#logout-dialog').isVisible(),false);assert.equal(app.store.tasks().some(t=>t.state==='queued'),true);
  await page.locator('[data-view=account]').click();await page.locator('#logout-browser').click();await page.locator('#logout-clear-credentials').check();await page.locator('#confirm-logout').click();await page.waitForFunction(()=>!document.querySelector('#logout-dialog').open);assert.equal(app.store.tasks().filter(t=>t.config.provider==='autodl').every(t=>t.state==='paused'),true);assert.equal(app.wallet.publicState().configured,false);
  assert.equal(forbiddenCalls,0);assert.deepEqual(blocked,[]);assert.deepEqual(errors,[]);
- console.log('账户页面测试通过。已验证扫描期间读取报价和编辑候选、轮询与操作后刷新交错、实例同步、余额保护、克隆核验和 5 种宽度布局。');
+ console.log('账户页面测试通过。已验证扫描期间读取报价和编辑候选、轮询与操作后刷新交错、实例同步、开机实例 SSH 指令读取及复制、余额保护、克隆核验和 5 种宽度布局。');
 } finally {
  await browser?.close();await app?.close();const target=path.resolve(dir);if(!target.startsWith(path.resolve(os.tmpdir())+path.sep)||!path.basename(target).startsWith('autodl-account-ui-isolated-'))throw Error('invalid isolated cleanup target');fs.rmSync(target,{recursive:true,force:true});
 }

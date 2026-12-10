@@ -92,13 +92,20 @@ function renderBudget() {
 }
 function renderAccount() {
   const sync=appState.autodlInstances||{instances:[],checkedAt:null},rows=sync.instances||[],select=$('#task-form').elements.sourceId;
-  const signature=JSON.stringify([rows,sync.checkedAt,sync.error,accountReady()]);
+  const canReadSsh=accountReady()&&!sync.error&&accountBusy!=='instances'&&!browserAction;
+  const signature=JSON.stringify([rows,sync.checkedAt,sync.error,accountReady(),canReadSsh,appState.browser?.session?.readySince]);
   if(signature!==instanceSignature) {
     instanceSignature=signature;const selected=select.value;
     const placeholder=new Option(sync.checkedAt?'请选择已关机的源实例':'请先同步 AutoDL 实例','');placeholder.disabled=true;
     const options=rows.map(i=>{const option=new Option(i.id+' · '+(i.region||'地区未知')+' · '+(i.gpuModel||'型号未知')+' × '+(i.gpuCount??'?')+' · '+i.status,i.id);option.disabled=!i.cloneable||!!sync.error||!accountReady();return option;});
     select.replaceChildren(placeholder,...options);select.value=options.some(o=>o.value===selected&&!o.disabled)?selected:'';
-    $('#account-instances').innerHTML=rows.length?rows.map(i=>'<article class="instance-row"><div><strong>'+esc(i.gpuModel||'型号待核对')+' × '+esc(i.gpuCount??'?')+'</strong><span>'+esc(i.region||'地区待核对')+' · '+esc(i.status)+'</span><small>'+esc(i.id)+'</small>'+(i.reason?'<small class="instance-reason">'+esc(i.reason)+'</small>':'')+'</div><button type="button" class="button small" data-source="'+esc(i.id)+'"'+(!i.cloneable||sync.error||!accountReady()?' disabled':'')+'>用作克隆源</button></article>').join(''):'<p class="hint">'+(sync.checkedAt?'当前账号没有实例。':'尚未同步实例')+'</p>';
+    $('#account-instances').innerHTML=rows.length?rows.map(i=>{
+      const ssh=i.sshAvailable===true&&canReadSsh
+        ? '<div class="instance-ssh"><button type="button" class="button small" data-instance-ssh="'+esc(i.id)+'">获取 SSH 指令</button></div>' : '';
+      const gpu=esc(i.gpuModel||'型号待核对')+' × '+esc(i.gpuCount??'?');
+      const identity=i.name?'<strong>'+esc(i.name)+'</strong><span>'+gpu+'</span>':'<strong>'+gpu+'</strong>';
+      return '<article class="instance-row"><div><div>'+identity+'</div><span>'+esc(i.region||'地区待核对')+' · '+esc(i.status)+'</span><small>'+esc(i.id)+'</small>'+ssh+(i.reason?'<small class="instance-reason">'+esc(i.reason)+'</small>':'')+'</div><button type="button" class="button small" data-source="'+esc(i.id)+'"'+(!i.cloneable||sync.error||!accountReady()?' disabled':'')+'>用作克隆源</button></article>';
+    }).join(''):'<p class="hint">'+(sync.checkedAt?'当前账号没有实例。':'尚未同步实例')+'</p>';
   }
   $('#instances-status').textContent=sync.error?'同步失败：'+sync.error:sync.checkedAt?'最近同步 '+time(sync.checkedAt,true)+' · '+rows.length+' 个实例':'尚未同步';
   $('#sync-instances').disabled=accountPageBusy()||!accountReady();
@@ -150,7 +157,46 @@ $('#wallet-form').addEventListener('submit',e=>{e.preventDefault();const f=e.tar
 $('#refresh-wallet').addEventListener('click',()=>void accountCommand('wallet',async()=>{const result=await api('/api/wallet/refresh',{});appState.wallet=result.wallet;toast('余额已更新');}));
 $('#clear-wallet').addEventListener('click',()=>void accountCommand('wallet',async()=>{const result=await api('/api/wallet/clear-token',{});appState.wallet=result.wallet;walletSettingsLoaded=false;$('#wallet-form').elements.token.value='';toast('余额 Token 已从内存及保存配置中清除');}));
 $('#check-budget').addEventListener('click',()=>void accountCommand('budget',async()=>{const payload=taskPayload();delete payload.candidates;const result=await api('/api/wallet/preflight',payload);appState.wallet=result.wallet;toast($('.gpu-candidate')?'第 1 项候选的余额预检通过，提交前还会按命中项重新核对':'当前余额通过按官方报价的预检，提交前还会重新核对');}));
-function resetAccountState(){walletSettingsLoaded=false;instanceSignature=null;$('#wallet-form').reset();clearPricing();}
+function resetAccountState(){
+  walletSettingsLoaded=false;instanceSignature=null;
+  appState.autodlInstances={instances:[],checkedAt:null};
+  $('#account-instances').replaceChildren();
+  $('#wallet-form').reset();clearPricing();
+}
+$('#account-instances').addEventListener('click',async event=>{
+  const button=event.target.closest('[data-instance-ssh]');
+  if(!button||button.disabled||!accountReady()||browserAction)return;
+  const container=button.closest('.instance-ssh');
+  const code=container.querySelector('code');
+  if(!code) {
+    const instanceId=button.dataset.instanceSsh;
+    button.disabled=true;button.textContent='正在读取…';
+    try {
+      const result=await api('/api/autodl/instance-ssh',{instanceId});
+      if(!button.isConnected||!accountReady()||browserAction)return;
+      if(result.instanceId!==instanceId||!result.sshCommand)throw Error('未读到此实例的 SSH 指令，请重新同步实例');
+      const command=document.createElement('code');
+      command.textContent=result.sshCommand;
+      container.prepend(command);
+      button.textContent='复制 SSH 指令';
+    } catch(error) {
+      if(button.isConnected)toast(error.message,true);
+    } finally {
+      button.disabled=false;
+      if(!container.querySelector('code'))button.textContent='获取 SSH 指令';
+    }
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+    toast('已复制 SSH 指令');
+  } catch {
+    if(!code.isConnected)return;
+    const range=document.createRange();range.selectNodeContents(code);
+    const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+    toast('SSH 指令已选中，请按 Ctrl+C 复制');
+  }
+});
 $('#account-instances').addEventListener('click',e=>{const button=e.target.closest('[data-source]');if(!button||button.disabled)return;const f=$('#task-form');document.querySelector('[data-view=dashboard]').click();document.querySelector('[data-mode=clone]').click();f.elements.sourceId.value=button.dataset.source;updateAccountForm();$('#live-source-fields').scrollIntoView({block:'center',behavior:'smooth'});});
 window.addEventListener('appstatechange',renderAccount);
 renderAccount();

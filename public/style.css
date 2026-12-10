@@ -634,6 +634,8 @@ dialog::backdrop { background: rgb(22 44 52 / 34%); backdrop-filter: blur(6px); 
 .account-instances .instance-row strong { font-size:16px; }
 .account-instances .instance-row span, .account-instances .instance-row small { font-size:13px; }
 .account-instances .instance-reason { grid-column:1/-1; }
+.instance-ssh { grid-column:1/-1; display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.instance-ssh code { min-width:0; overflow-wrap:anywhere; user-select:all; }
 @media(max-width:1000px) { .account-instances .instance-row > div { grid-template-columns:minmax(0,1fr); gap:4px; } }
 @media(max-width:640px) {
  .account-overview { padding:20px; }
@@ -649,6 +651,64 @@ dialog::backdrop { background: rgb(22 44 52 / 34%); backdrop-filter: blur(6px); 
 .sidebar-bottom { padding:16px 18px; }
 
 .task-submit { margin-top:22px; }
+.task-schedule { max-width: 30rem; margin-top: 22px; }
+.task-schedule .check-label { margin-bottom:0; }
+#schedule-fields {
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 16px;
+  border: 1px solid #d1e2db;
+  border-radius: 14px;
+  background: #f5faf8;
+}
+.schedule-heading, .schedule-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.schedule-heading { justify-content: space-between; margin-bottom: 12px; }
+.schedule-heading strong { color: #233e38; font-size: 15px; }
+.schedule-heading span, .schedule-part span { color: #5c726c; font-size: 13px; }
+.schedule-editor { gap: 10px; }
+.schedule-digits { display: inline-flex; align-items: center; padding: 3px; border: 1px solid #b8cfc5; border-radius: 10px; background: #fff; }
+.schedule-digits:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgb(20 125 112 / 12%); }
+#schedule-fields .schedule-part { display: flex; align-items: baseline; gap: 2px; margin: 0; padding: 3px 7px; cursor: text; border-radius: 6px; }
+.schedule-part:focus-within { background: #e7f4ee; }
+#schedule-fields .schedule-part input {
+  width: 2.15ch;
+  min-height: 36px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: #153f36;
+  font: 600 24px/1.5 var(--mono);
+  text-align: center;
+}
+#schedule-fields .schedule-part input::placeholder { color: #798e85; }
+#schedule-fields .schedule-part input[aria-invalid=true] { color: var(--danger); }
+.schedule-colon { color: #71897f; font: 600 20px/1 var(--mono); }
+#schedule-picker-toggle, .schedule-units button, .schedule-grid button {
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #36564b;
+}
+#schedule-picker-toggle {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 40px;
+  padding: 6px 10px; border-color: #cbdcd4; background: white; font-size: 14px;
+}
+#schedule-picker-toggle::after { content: ''; width: 6px; height: 6px; margin: -3px 2px 0 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+#schedule-picker-toggle[aria-expanded=true]::after { margin-top: 3px; transform: rotate(225deg); }
+#schedule-picker { margin-top: 13px; padding-top: 12px; border-top: 1px solid #cfdfd7; }
+.schedule-units { display: inline-flex; gap: 2px; margin-bottom: 8px; padding: 2px; border-radius: 9px; background: #e5eee9; }
+.schedule-units button { min-height: 32px; padding: 3px 13px; font-size: 14px; }
+.schedule-units button[aria-pressed=true] { background: #fff; color: var(--accent-deep); box-shadow: 0 1px 3px rgb(21 63 54 / 13%); }
+.schedule-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+.schedule-grid button { min-width: 0; min-height: 34px; padding: 2px; background: #fff; border-color: #d7e4de; font: 500 15px/1.4 var(--mono); }
+#schedule-picker-toggle:hover, .schedule-grid button:hover { border-color: #7aa995; background: #eaf4ee; }
+.schedule-grid button[aria-pressed=true] { border-color: var(--accent); background: var(--accent); color: #fff; }
+#schedule-preview { margin: 10px 0 0; font-size: 13px; line-height: 1.65; }
+#schedule-preview.error { color: var(--danger); }
 .task-submit .consent { margin-bottom:16px; }
 .advanced-settings { margin-top:18px; border-top:1px solid var(--line); padding-top:18px; }
 .advanced-settings > summary { width:fit-content; padding:9px 16px; border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:14px; cursor:pointer; }

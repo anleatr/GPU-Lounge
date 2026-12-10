@@ -32,7 +32,11 @@ function normalizeResource(input) {
   if (![1,2,3,4,5,6,7,8,10,12].includes(gpuCount)) fail('CONFIG', 'AutoDL 数量选项不支持此 GPU 数量');
   return { gpuModel, gpuCount, extraDiskGB: num(input.extraDiskGB, 0, 0, 100000, '数据盘额外扩容 GB', true) };
 }
+export const isValidScheduledStart = value => Number.isSafeInteger(value) && value > 0 && Number.isFinite(new Date(value).getTime());
 export function normalizeConfig(input = {}) {
+  const { scheduledStartAt } = input;
+  if (scheduledStartAt != null && (!isValidScheduledStart(scheduledStartAt) || scheduledStartAt <= Date.now()))
+    fail('CONFIG', '定时启动时间必须是将来的有效时间');
   for (const key of ['copyDataDisk','balanceGuard','includeVouchers']) {
     if (input[key] !== undefined && typeof input[key] !== 'boolean') fail('CONFIG', `${key} 必须为布尔值`);
   }
@@ -78,6 +82,7 @@ export function normalizeConfig(input = {}) {
   if (!SCAN_SCOPES.includes(scanScope)) fail('CONFIG', '扫描方式无效');
   return {
     name: text(input.name || `${mode === 'clone' ? '迁移克隆' : '新建实例'} · ${gpuModel}`, 80),
+    ...(scheduledStartAt != null ? { scheduledStartAt } : {}),
     provider, mode, action, paidConsent: action === 'execute', ...primary, ...(candidates.length > 1 ? { candidates } : {}), regions, cuda,
     sourceId: mode === 'clone' ? sourceId : '',
     imagePath: mode === 'create' ? imagePath : [],

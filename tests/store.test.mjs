@@ -25,6 +25,25 @@ test('日志保留最近200条，公开状态只提供最近80条',t=>{
   const f=fixture(t);f.task.logs=Array.from({length:210},(_,i)=>({at:i,message:`合成日志${i}`,level:'info'}));f.store.log(f.task,'info','最后一条合成日志');assert.equal(f.task.logs.length,200);assert.equal(f.store.publicState().tasks[0].logs.length,80);
 });
 
+test('定时等待在旧数据格式中保持暂停，新版只还原未被旧程序操作过的预约',t=>{
+  const f=fixture(t,{scheduledStartAt:Date.now()+3600000});
+  const snapshot=JSON.parse(fs.readFileSync(f.store.file,'utf8'));
+  const stored=snapshot.tasks[0];
+  assert.equal(stored.state,'paused');
+  assert.equal(f.store.publicState().tasks[0].state,'queued');
+  assert.equal(new Store(f.dir).get(f.task.id).state,'queued');
+  for(const patch of [{updatedAt:stored.updatedAt+1},{state:'cancelled'},{state:'cancelled',deletedAt:stored.updatedAt},
+    {state:'completed',manualCompletion:{at:stored.updatedAt}}]){
+    snapshot.tasks[0]={...stored,...patch};
+    fs.writeFileSync(f.store.file,JSON.stringify(snapshot));
+    const loaded=new Store(f.dir).get(f.task.id);
+    assert.equal(loaded.state,patch.state??'paused'); assert.equal(loaded.scheduledQueueRevision,undefined);
+  }
+  f.engine.control(f.task,'pause');
+  assert.equal(JSON.parse(fs.readFileSync(f.store.file,'utf8')).tasks[0].scheduledQueueRevision,undefined);
+  assert.equal(new Store(f.dir).get(f.task.id).state,'paused');
+});
+
 test('重建保存失败恢复新旧任务内存，磁盘保留可恢复旧记录',t=>{
   const f=fixture(t);f.store.patch(f.task,{state:'attention',lastError:'合成镜像失效'});
   const previous=structuredClone(f.task),disk=fs.readFileSync(f.store.file,'utf8'),save=f.store.save;

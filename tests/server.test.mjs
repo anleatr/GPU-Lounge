@@ -32,6 +32,28 @@ test('任务接口要求本地令牌，合法请求返回队列状态',async t=>
   const response=await f.request('/api/tasks',{provider:'autodl',gpuModel:'RTX 4090',mode:'clone',action:'execute',paidConsent:true});assert.equal(response.status,201);const {task}=await response.json();assert.equal(task.state,'queued');
   const state=await (await f.request('/api/state')).json();assert.equal(state.tasks.length,1);assert.equal(state.tasks[0].config.mode,'clone');
 });
+test('定时克隆通过原有创建校验，预约阶段不扫描库存，队列保留时间及同源去重', async t => {
+  const f = await localApp(t);
+  const start = Date.now() + 3600000;
+  const payload = configInput({ mode: 'clone', sourceId: 'synthetic-source', scheduledStartAt: start, timeoutMinutes: 10 });
+  const adapter = f.app.adapters.autodl;
+  let sourceChecks = 0;
+  const readInstances = adapter.instances.bind(adapter);
+  adapter.instances = (...args) => { sourceChecks++; return readInstances(...args); };
+  let probes = 0;
+  adapter.probe = async () => { probes++; throw Error('预约时间前不应扫描库存'); };
+  const response = await f.request('/api/tasks', payload);
+  assert.equal(response.status, 201);
+  assert.equal(sourceChecks, 1);
+  await f.app.engine.tick();
+  assert.equal(probes, 0);
+  const state = await (await f.request('/api/state')).json();
+  assert.equal(state.server.supportsScheduledStart, true);
+  assert.equal(state.tasks[0].config.scheduledStartAt, start);
+  assert.equal(state.tasks[0].nextCheckAt, start);
+  assert.equal(state.tasks[0].deadlineAt, start + 600000);
+  assert.equal((await f.request('/api/tasks', { ...payload, scheduledStartAt: null })).status, 409);
+});
 test('HTTP暂停恢复停止不接触云端实例',async t=>{
   const f=await localApp(t),{task}=await (await f.request('/api/tasks',{provider:'autodl',gpuModel:'RTX 4090'})).json();
   for(const [action,state] of [['pause','paused'],['resume','watching'],['cancel','cancelled']]){const response=await f.request(`/api/tasks/${task.id}/${action}`,{});assert.equal(response.status,200);assert.equal((await response.json()).task.state,state);}

@@ -14,7 +14,7 @@ import { blocksTask, sameTaskResource, canReplaceTask, conflictError } from './t
 import { previewPricing, pricingKey, QUOTE_MAX_AGE } from './pricing.mjs';
 import { normalizeImagePrefix } from './images.mjs';
 import { Wallet, minimumBudget, availableMilli } from './wallet.mjs';
-import { validateCloneSource, publicInstance } from './instances.mjs';
+import { validateCloneSource, publicInstance, normalizeInstanceSshCommand } from './instances.mjs';
 import { AppError, redact, messageOf, fail } from './errors.mjs';
 import { assertLocalRequest } from './local-access.mjs';
 import { AutoDLBrowserAdapter } from './adapters/autodl.mjs';
@@ -159,7 +159,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
     requireSession();
     try {
       if (typeof adapters.autodl.instances !== 'function') fail('INSTANCES','当前适配器不支持实例同步');
-      const rows = await adapters.autodl.instances(expectedModel);
+      const rows = await adapters.autodl.instances(expectedModel, { includeNames: true });
       instanceSync = { instances: rows.map(publicInstance), checkedAt: Date.now(), error: null };
       return rows;
     } catch (error) {
@@ -173,7 +173,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
   function serverState() {
     // 每5秒最多重新计算一次，避免网页轮询频繁读取文件信息。
     if (Date.now() - codeCheck.at > 5000) codeCheck = { at: Date.now(), changed: fingerprint() !== startCode };
-    return { startedAt, codeChanged: codeCheck.changed, canStop: typeof onStop === 'function' };
+    return { startedAt, codeChanged: codeCheck.changed, canStop: typeof onStop === 'function', supportsScheduledStart: true };
   }
   function json(res,status,body) { res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify(body)); }
   async function body(req) {
@@ -270,6 +270,20 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         if(url.pathname === '/api/autodl/instances') {
           await browserWork(()=>readInstances(),{waitMs:engine.workingTask ? imageBusyWaitMs : 0});
           return json(res,200,instanceSync);
+        }
+        if (url.pathname === '/api/autodl/instance-ssh') {
+          const { instanceId } = data;
+          if (typeof instanceId !== 'string' || !/^[a-z\d]{8,24}-[a-z\d]{6,24}$/i.test(instanceId))
+            fail('CONFIG','实例 ID 无效，请重新同步实例');
+          const sshCommand = await browserWork(async () => {
+            requireSession();
+            const adapter = adapters.autodl;
+            if (typeof adapter.instanceSshCommand !== 'function') fail('SSH_UNAVAILABLE','当前适配器不支持读取 SSH 指令');
+            const command = normalizeInstanceSshCommand(await adapter.instanceSshCommand(instanceId));
+            if (!command) fail('SSH_UNAVAILABLE','未读到可确认的 AutoDL SSH 登录指令，请到控制台核对',{status:409});
+            return command;
+          }, {waitMs:engine.workingTask ? imageBusyWaitMs : 0});
+          return json(res,200,{instanceId,sshCommand});
         }
         if(url.pathname === '/api/tasks') {
           const config = normalizeConfig(data), replaceTaskId = data.replaceTaskId ?? null;
@@ -374,7 +388,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         fail('NOT_FOUND','接口不存在',{status:404});
       }
       if(req.method!=='GET') fail('METHOD','不支持的请求方法',{status:405});
-      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/account.js':'account.js','/images.js':'images.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
+      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/account.js':'account.js','/images.js':'images.js','/schedule.js':'schedule.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
       const asset=assets[url.pathname];
       if(!asset) fail('NOT_FOUND','页面不存在',{status:404});
       const contentType=asset.endsWith('.css')?'text/css':asset.endsWith('.js')?'text/javascript':asset.endsWith('.svg')?'image/svg+xml':'text/html';

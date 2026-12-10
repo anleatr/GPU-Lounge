@@ -1,10 +1,10 @@
 # GPU Lounge · GPU候机室
 
-Windows 本地桌面应用。连接自己的 AutoDL 账号后，可以建立 GPU 库存监测任务，发现符合条件的资源后自动创建实例，或克隆同地区的已关机实例。
+Windows 和 macOS 本地桌面应用。连接自己的 AutoDL 账号后，可以建立 GPU 库存监测任务，发现符合条件的资源后自动创建实例，或克隆同地区的已关机实例。
 
 ## 使用
 
-- **用户配置**管理登录、账户名、余额和实例。桌面版启动时检查保存的登录，人工登录使用专用 Edge 窗口，监测使用后台 Edge。已配置 Token 时余额每 10 分钟自动更新，也可手动刷新。
+- **用户配置**管理登录、账户名、余额和实例。桌面版启动时检查保存的登录，人工登录使用专用浏览器窗口，监测在后台运行。Windows 默认使用 Edge，macOS 优先使用 Chrome。已配置 Token 时余额每 10 分钟自动更新，也可手动刷新。
 - **资源监测**建立新建或迁移克隆任务。官方报价、时长、预算和扫描选项集中在高级设置中。
 - **任务队列**查看进度和日志、暂停或恢复任务、确认完成及删除任务。关闭主窗口后应用留在托盘，通过托盘菜单退出。
 - **通知设置**支持桌面提醒、AutoDL 微信和 HTTPS Webhook。
@@ -29,6 +29,12 @@ npm start
 ~~~
 
 打开终端显示的本机地址，默认 http://127.0.0.1:8787 。停止网页服务使用 Ctrl+C 或 `npm run stop`。
+
+## 构建 macOS 桌面版
+
+Apple 芯片 Mac 需要 Xcode 命令行工具、arm64 版 Node.js 22.12+ 和已安装的项目依赖。运行 `npm run desktop:mac` 后，双击 `desktop/out/mac-arm64/GPU-Lounge.app`，或分发同目录的 ZIP。打包脚本会将 Node 和 Playwright 放入应用。若 Node 发行版的 LICENSE 不在 bin 的上一级目录，可用 `NODE_LICENSE` 指定其路径。
+
+成品适用于 macOS 14 及以上版本。登录使用“应用程序”中的 Google Chrome 或 Microsoft Edge。默认数据目录为 `~/Library/Application Support/GPU-Lounge/runtime`，选中“记住”时使用 macOS 登录钥匙串保护凭据。关闭窗口可继续监测，从菜单栏重新打开窗口，按 ⌘Q 退出。Dock 应用图标和菜单栏芯片图标会显示自动执行任务的状态灯：绿色表示搜索中，蓝色表示已确认占到 GPU 且任务仍在处理，黄色表示需要人工确认。仅监测、预约未开始和已结束的任务不亮灯。
 
 ## 构建 Windows 桌面版
 

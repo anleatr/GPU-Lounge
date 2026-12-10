@@ -36,6 +36,24 @@ export function parseHostRow(raw, region, expectedModel = '') {
     driver: driver?.[1] || '', maxCuda: cuda?.[1] || '', price: price ? number(price[1]) : null,
     disabled: raw.disabled === true };
 }
+// Runs in the console page. Capture each name and its ID together before the table can redraw.
+export function readInstanceRows(rows, includeNames) {
+  return rows.map(row => {
+    const snapshot = { text: row.innerText };
+    if (!includeNames) return snapshot;
+    // AutoDL renders the clickable UUID, then the saved name and its pencil in a sibling div.
+    // An unnamed instance has an add-name button here. An in-progress edit has an input instead.
+    const ids = [...row.querySelectorAll('td div[style]')].filter(node =>
+      node.style.cursor === 'pointer' && /^[a-z0-9]{8,24}-[a-z0-9]{6,24}$/i.test(node.innerText.trim()));
+    if (ids.length !== 1) return snapshot;
+    const group = ids[0].nextElementSibling;
+    if (group?.tagName !== 'DIV' || group.children.length !== 2) return snapshot;
+    const [label, pencil] = group.children;
+    if (label.childElementCount || !label.innerText.trim() || pencil.tagName !== 'SPAN' || pencil.innerText.trim()) return snapshot;
+    return { ...snapshot, nameId: ids[0].innerText.trim(), name: label.innerText.trim() };
+  });
+}
+
 export function parseInstanceRow(text, expectedModel = '') {
   // ids：行中所有形如实例 ID 的片段。实例名称或备注也可能长这样，对账时用全部片段判断是否为新实例，不只看第一个。
   const ids = [...new Set([...text.matchAll(/\b[a-z0-9]{8,24}-[a-z0-9]{6,24}\b/gi)].map(m => m[0]))];
@@ -55,6 +73,8 @@ export function parseInstanceRow(text, expectedModel = '') {
   return { id, ids, region: REGIONS.find(r => text.includes(r)) || '', gpuModel: gpu?.model || '',
     gpuCount: gpu?.count ?? null, hostNumber: text.match(/\b[\dA-Z]+机(?![一-龥])/)?.[0] || text.match(/[\dA-Z]+机(?![一-龥])/)?.[0] || '',
     stopped: /已关机/.test(text), running: /(?:运行中|已开机)/.test(text) && !/(?:无卡模式|无卡开机|关机中|开机中)/.test(text),
+    runningWithoutGpu: /(?:(?:运行中|已开机)[ （(]*(?:无卡模式|无卡开机)|无卡(?:模式)?[ （(]*(?:运行中|已开机))/.test(text)
+      && !/已关机|关机中|开机中/.test(text),
     copyFailed: /数据盘[\s\S]{0,12}(?:复制|拷贝)[\s\S]{0,8}失败/.test(text),
     // 复制中优先：同一行既有“复制中”又有“复制完成后才能写入”之类的提示时，不算完成。
     copyComplete: !copying && /数据盘\s*(?:复制|拷贝)\s*(?:已)?(?:成功|完成)(?![后前时])/.test(text),
