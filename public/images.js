@@ -26,7 +26,10 @@ function renderImages(){
     select.disabled=currentMode!=='create'||imageLoading||!ready||!select.options.length||!Array.from(select.options).some(option=>!!option.value&&!option.disabled);
   }
   const node=$('#image-status');node.classList.toggle('error',imageMessage.startsWith('同步失败'));
-  node.textContent=!ready?'请先登录 AutoDL 并检查登录状态，再同步官方基础镜像。':imageMessage||(imageSelectionReady()?'已选择完整官方镜像。':'登录后点击同步，依次选择框架、框架版本、Python 和 CUDA。');
+  document.querySelector('.image-path').hidden = !imageSelectionReady();
+  button.title = imageCheckedAt ? '最近同步 '+time(imageCheckedAt,true) : '同步官方镜像';
+  node.textContent = ready ? imageMessage : '';
+  node.hidden = !ready || !imageMessage || imageLoading || imageMessage.startsWith('已读取官方') || imageMessage.startsWith('已选择官方');
 }
 function updateImageForm(){
   const form=$('#task-form'),create=currentMode==='create';

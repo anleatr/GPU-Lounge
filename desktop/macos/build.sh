@@ -13,6 +13,7 @@ node_license=${NODE_LICENSE:-$(dirname "$(dirname "$node_bin")")/LICENSE}
 version=$("$node_bin" -p "require('./package.json').version")
 output=${1:-"$root/desktop/out/mac-arm64"}
 mkdir -p "$output"
+# Keep the only loose app inside the temporary directory so Finder sees only the installed copy.
 stage=$(mktemp -d "$output/.build.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/GPU-Lounge.app"
@@ -36,19 +37,39 @@ find "$payload" -type d -exec chmod 755 {} +
 iconset="$stage/AppIcon.iconset"
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" desktop/icon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    base="$iconset/icon_${size}x${size}"
+    if (( size <= 32 )); then
+        # Finder decodes small 1x icons reliably with native RGB and mask records.
+        sips -z "$size" "$size" -s format tiff desktop/icon.png --out "$base.tiff" >/dev/null
+        tiff2icns -noLarge "$base.tiff" "$base.icns"
+    else
+        sips -z "$size" "$size" desktop/icon.png --out "$base.png" >/dev/null
+    fi
     twice=$((size * 2))
-    sips -z "$twice" "$twice" desktop/icon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+    sips -z "$twice" "$twice" desktop/icon.png --out "$base@2x.png" >/dev/null
 done
 /usr/bin/python3 - "$iconset" "$resources/AppIcon.icns" <<'ICON'
 import pathlib, struct, sys
 source, target = map(pathlib.Path, sys.argv[1:])
-sizes = {"icp4":"16x16", "icp5":"32x32", "ic07":"128x128", "ic08":"256x256", "ic09":"512x512",
+sizes = {"ic07":"128x128", "ic08":"256x256", "ic09":"512x512",
          "ic10":"512x512@2x", "ic11":"16x16@2x", "ic12":"32x32@2x", "ic13":"128x128@2x", "ic14":"256x256@2x"}
 def chunk(kind, data):
     return kind.encode("ascii") + struct.pack(">I", len(data) + 8) + data
-target.write_bytes(chunk("icns", b"".join(chunk(kind, (source / ("icon_" + size + ".png")).read_bytes())
-                                          for kind, size in sizes.items())))
+
+def small_records(size):
+    data = (source / f"icon_{size}x{size}.icns").read_bytes()
+    # The standalone file's table of contents only covers its own records.
+    offset = 8
+    if data[8:12] == b"TOC ":
+        offset += struct.unpack_from(">I", data, 12)[0]
+    if data[:4] != b"icns" or offset >= len(data):
+        raise ValueError(f"Invalid {size}px icon from tiff2icns")
+    return data[offset:]
+
+records = [small_records(16), small_records(32)]
+for kind, size in sizes.items():
+    records.append(chunk(kind, (source / f"icon_{size}.png").read_bytes()))
+target.write_bytes(chunk("icns", b"".join(records)))
 ICON
 
 /usr/bin/python3 - "$app/Contents/Info.plist" "$version" <<'PY'
@@ -71,11 +92,8 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 archive="GPU-Lounge-$version-macOS-arm64.zip"
 ditto -c -k --keepParent --norsrc "$app" "$stage/$archive"
-if [[ -e "$output/GPU-Lounge.app" ]]; then mv "$output/GPU-Lounge.app" "$stage/previous.app"; fi
-if ! mv "$app" "$output/"; then
-    [[ ! -e "$stage/previous.app" ]] || mv "$stage/previous.app" "$output/GPU-Lounge.app"
-    exit 1
-fi
+dmg=$(bash desktop/macos/package-dmg.sh "$app" "$stage")
 mv -f "$stage/$archive" "$output/"
-echo "$output/GPU-Lounge.app"
+mv -f "$dmg" "$output/"
 echo "$output/$archive"
+echo "$output/${dmg##*/}"

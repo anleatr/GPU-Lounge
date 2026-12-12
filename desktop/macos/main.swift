@@ -27,7 +27,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let bridge = """
         const desktopCall = name => window.webkit.messageHandlers.gpuLounge.postMessage(name);
         window.desktopStorage = { changeDirectory: () => desktopCall('storage') };
-        window.macDesktop = { requestNotifications: () => desktopCall('notifications') };
+        window.macDesktop = {
+            requestNotifications: () => desktopCall('notifications'),
+            setAppearance: scheme => desktopCall('appearance:' + scheme)
+        };
         """
         config.userContentController.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         web = WKWebView(frame: .zero, configuration: config)
@@ -255,6 +258,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             replyHandler(nil, "监测台尚未连接"); return
         }
         switch message.body as? String {
+        case "appearance:light", "appearance:dark":
+            let dark = message.body as? String == "appearance:dark"
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            replyHandler(true, nil)
         case "storage":
             chooseDirectory()
             replyHandler(true, nil)

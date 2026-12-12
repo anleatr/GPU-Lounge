@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { normalizeGpuModel } from '../src/config.mjs';
 import { testConfig as normalizeConfig } from './fixtures/config.mjs';
 import { candidateReasons, selectCandidate, verifyQuote } from '../src/matching.mjs';
-import { parseHostRow, parseInstanceRow, parseGpuStockLabel } from '../src/adapters/dom.mjs';
+import { parseHostRow, parseInstanceRow, parseGpuStockLabel, readInstanceRows } from '../src/adapters/dom.mjs';
 import { AutoDLBrowserAdapter } from '../src/adapters/autodl.mjs';
 import { validateCloneSource } from '../src/instances.mjs';
 import { fixture } from './helpers.mjs';
@@ -207,7 +207,11 @@ test('自定义型号提示沿主机读取、基线分页和实例身份校验�
   const adapter=new AutoDLBrowserAdapter('unused-synthetic-model-profile');
   adapter.settle=async()=>{};adapter.checkPage=async()=>{};adapter.goto=async()=>{};
   adapter.page={locator:selector=>{
-    if(selector==='table tbody tr')return {evaluateAll:async()=>[rawHost(customModel)],allInnerTexts:async()=>[instanceText(customModel)]};
+    if (selector === 'table tbody tr') return {
+      evaluateAll: async (reader, options) => reader === readInstanceRows
+        ? reader([{innerText: instanceText(customModel)}], options)
+        : [rawHost(customModel)],
+    };
     if(selector==='.el-pagination .btn-next:visible')return {count:async()=>0};
     throw Error('unexpected synthetic locator: '+selector);
   }};

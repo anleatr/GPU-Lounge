@@ -19,7 +19,7 @@ function bindStartSchedule(dateFormat) {
     const start = new Date(startAt);
     const day = start.toDateString() === now.toDateString() ? '今天' : '明天';
     const message = start <= now ? '原定启动时间 ' + dateFormat.format(start) + ' 已过，请重新选择。'
-      : day + '（' + dateFormat.format(start) + '）启动一次。届时请保持电脑和监测台运行。';
+      : day + ' ' + dateFormat.format(start) + ' 启动';
     if (preview.textContent !== message) preview.textContent = message;
   }
 
@@ -40,7 +40,7 @@ function bindStartSchedule(dateFormat) {
     }
     preview.classList.toggle('error', Boolean(firstError));
     if (!enabled.checked || firstError || !hour.value || !minute.value) {
-      preview.textContent = enabled.checked ? firstError || '可直接输入时分，也可点选常用时间。' : '';
+      preview.textContent = enabled.checked ? firstError || '' : '';
       return;
     }
     const now = new Date();

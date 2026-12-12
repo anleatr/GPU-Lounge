@@ -13,6 +13,7 @@ import { officialPricing } from './matching.mjs';
 import { blocksTask, sameTaskResource, canReplaceTask, conflictError } from './task-conflicts.mjs';
 import { previewPricing, pricingKey, QUOTE_MAX_AGE } from './pricing.mjs';
 import { normalizeImagePrefix } from './images.mjs';
+import { readDailyBills } from './adapters/daily-bills.mjs';
 import { Wallet, minimumBudget, availableMilli } from './wallet.mjs';
 import { validateCloneSource, publicInstance, normalizeInstanceSshCommand } from './instances.mjs';
 import { AppError, redact, messageOf, fail } from './errors.mjs';
@@ -20,6 +21,7 @@ import { assertLocalRequest } from './local-access.mjs';
 import { AutoDLBrowserAdapter } from './adapters/autodl.mjs';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+const THEMES = new Set(['mint', 'blue', 'oat', 'aurora', 'iris', 'amber']);
 // 启动时发现运行锁被占用：查询已在运行的后台属于哪种情况。令牌只用于本机停止请求，不返回、不打印。
 export async function inspectRunningBackend(port, { fetchImpl = fetch } = {}) {
   const base = 'http://127.0.0.1:' + port;
@@ -122,11 +124,17 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
   };
   let store;
   try { store = new Store(runtimeDir,{secretProtector}); } catch (error) { releaseLock(); throw error; }
+  const currentTheme = () => THEMES.has(store.data.theme) ? store.data.theme : 'mint';
   const adapters = suppliedAdapters || {autodl:new AutoDLBrowserAdapter(runtimeDir, { desktopSession })};
   const wallet = new Wallet({...walletOptions,store});
   const notifier = new Notifier(store), engine = new Engine(store,adapters,notifier,{wallet});
   let pricePreview = null;
   let instanceSync = { instances: [], checkedAt: null, error: null };
+  function activeDailyBills() {
+    const session = adapters.autodl.sessionStatus?.(), cached = store.data.dailyBills;
+    return session?.state === 'ready' && session.browserOpen && session.accountName && cached?.owner === session.accountName
+      ? cached : null;
+  }
   function requireSession() {
     const session = adapters.autodl.sessionStatus?.();
     if (session?.state !== 'ready' || !session.browserOpen)
@@ -197,11 +205,11 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       if (url.pathname === '/api/health' && req.method === 'GET') return json(res,200,{ok:true,version:VERSION});
       if(url.pathname.startsWith('/api/')) {
         if(req.headers['x-local-token'] !== token) fail('TOKEN','本地访问令牌无效，请重新加载页面',{status:403});
-        if(req.method === 'GET' && url.pathname === '/api/state') return json(res,200,{...store.publicState(),
+        if(req.method === 'GET' && url.pathname === '/api/state') return json(res,200,{...store.publicState(),theme:currentTheme(),
           browser:{status:adapters.autodl.lastStatus || '会话不可用',busy:engine.busy,workingTaskId:engine.workingTask?.id ?? null,
             session:adapters.autodl.sessionStatus?.() || {state:'unavailable',label:'会话不可用',message:'请打开专用浏览器并核验登录',checkedAt:null,browserOpen:false}},
           autodlInstances: adapters.autodl.sessionStatus?.()?.state === 'ready' ? instanceSync : {instances:[],checkedAt:null,error:null},
-          wallet:wallet.publicState(),credentialStorage:store.secretStorage.publicState(),regions:REGIONS,gpuCatalog:normalizeGpuCatalog(store.data.gpuCatalog),server:serverState(),now:Date.now()});
+          dailyBills: activeDailyBills(), wallet:wallet.publicState(),credentialStorage:store.secretStorage.publicState(),regions:REGIONS,gpuCatalog:normalizeGpuCatalog(store.data.gpuCatalog),server:serverState(),now:Date.now()});
         if(req.method !== 'POST') fail('METHOD','不支持的请求方法',{status:405});
         if(!(req.headers['content-type'] || '').startsWith('application/json')) fail('CONTENT_TYPE','控制请求需使用 JSON',{status:415});
         const data = await body(req);
@@ -259,6 +267,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
             for(const task of store.tasks())if(task.config.provider==='autodl' && ['queued','watching','preparing','submitting','verifying'].includes(task.state)) {engine.control(task,'pause');paused++;}
             instanceSync={instances:[],checkedAt:null,error:null};pricePreview=null;
             const result=await adapters.autodl.logout();
+            if (store.data.dailyBills) { delete store.data.dailyBills; store.save(); }
             if(data.clearCredentials===true) {
               delete store.data.aiSettings;wallet.clearToken();
               store.data.settings={webhookEnabled:false,wechatEnabled:false,rememberCredentials:false};store.save();
@@ -266,6 +275,21 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
             return {...result,paused,credentialsCleared:data.clearCredentials===true};
           });
           return json(res,200,result);
+        }
+        if (url.pathname === '/api/autodl/daily-bills') {
+          const bills = await browserWork(async () => {
+            requireSession();
+            const adapter = adapters.autodl, owner = adapter.sessionStatus().accountName;
+            const result = await readDailyBills(adapter.context, owner);
+            requireSession();
+            if (adapter.sessionStatus().accountName !== owner) fail('DAILY_BILLS','账户已切换，请重新同步');
+            const snapshot = { ...result, owner, checkedAt: Date.now() };
+            const previous = store.data.dailyBills;
+            store.data.dailyBills = snapshot;
+            try { store.save(); } catch (error) { store.data.dailyBills = previous; throw error; }
+            return snapshot;
+          }, { waitMs: engine.workingTask ? imageBusyWaitMs : 0 });
+          return json(res,200,bills);
         }
         if(url.pathname === '/api/autodl/instances') {
           await browserWork(()=>readInstances(),{waitMs:engine.workingTask ? imageBusyWaitMs : 0});
@@ -335,6 +359,16 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           const task=await browserWork(create);
           return json(res,201,{task});
         }
+        if (url.pathname === '/api/appearance') {
+          if (!THEMES.has(data.theme)) fail('CONFIG', '请选择有效的外观主题', {status:400});
+          if (data.theme !== currentTheme()) {
+            const previous = store.data.theme;
+            store.data.theme = data.theme;
+            try { store.save(); }
+            catch (error) { store.data.theme = previous; throw error; }
+          }
+          return json(res, 200, {theme:currentTheme()});
+        }
         if(url.pathname === '/api/notifications/settings') {
           const previous=store.data.settings;store.data.settings=normalizeNotifications(data,previous);
           try {store.save();} catch(error) {store.data.settings=previous;throw error;}
@@ -388,12 +422,17 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         fail('NOT_FOUND','接口不存在',{status:404});
       }
       if(req.method!=='GET') fail('METHOD','不支持的请求方法',{status:405});
-      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/account.js':'account.js','/images.js':'images.js','/schedule.js':'schedule.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
+      if (url.pathname === '/icon.png') {
+        const icon = fs.readFileSync(path.join(ROOT, 'public', 'icon.png'));
+        res.writeHead(200, {'Content-Type':'image/png', 'Cache-Control':'no-cache'});
+        return res.end(icon);
+      }
+      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/account.js':'account.js','/images.js':'images.js','/schedule.js':'schedule.js','/daily-bills.js':'daily-bills.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
       const asset=assets[url.pathname];
       if(!asset) fail('NOT_FOUND','页面不存在',{status:404});
       const contentType=asset.endsWith('.css')?'text/css':asset.endsWith('.js')?'text/javascript':asset.endsWith('.svg')?'image/svg+xml':'text/html';
       let content=fs.readFileSync(path.join(ROOT,'public',asset),'utf8');
-      if(asset==='index.html') content=content.replace('__LOCAL_TOKEN__',token);
+      if(asset==='index.html') content=content.replace('__LOCAL_TOKEN__',token).replace('__THEME__',currentTheme());
       res.writeHead(200,{'Content-Type':`${contentType}; charset=utf-8`,'Cache-Control':'no-store'});res.end(content);
     } catch(error) {
       const conflict = error.code === 'DUPLICATE' && error.conflict ? {

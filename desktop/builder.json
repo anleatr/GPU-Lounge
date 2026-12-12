@@ -19,7 +19,7 @@
   "win": {
     "target": "nsis",
     "icon": "desktop/icon.png",
-    "artifactName": "AutoDL-GPU-Watch-${version}-Windows-x64-Setup.${ext}"
+    "artifactName": "GPU-Lounge-${version}-Windows-x64-Setup.${ext}"
   },
   "nsis": {
     "oneClick": false,
@@ -29,6 +29,5 @@
     "createStartMenuShortcut": true,
     "deleteAppDataOnUninstall": false,
     "shortcutName": "GPU候机室"
-  },
-  "electronDist": "node_modules/electron/dist"
+  }
 }
