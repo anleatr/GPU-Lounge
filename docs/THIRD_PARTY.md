@@ -4,9 +4,11 @@
 
 | 组件 | 使用方式 | 许可 |
 | --- | --- | --- |
-| Electron | 桌面窗口和捆绑的 Chromium / Node.js 运行环境 | MIT，及发行包中的 Chromium、Node.js 相关许可 |
+| Node.js | macOS 应用随附的本地服务运行环境 | MIT 及 Node.js 发行包中附带的许可 |
+| Electron | Windows 桌面窗口和捆绑的 Chromium / Node.js 运行环境 | MIT，及发行包中的 Chromium、Node.js 相关许可 |
 | electron-builder | Windows 桌面打包工具，开发依赖 | MIT |
 | Playwright / playwright-core | 控制专用浏览器 | Apache-2.0 |
+| Google Chrome | macOS 上可选的登录和自动化浏览器 | Google 对应条款 |
 | Microsoft Edge | 用户电脑上的专用登录和后台自动化浏览器 | Microsoft 对应条款 |
 | AutoDL | 用户自行登录的第三方算力平台 | AutoDL 对应条款 |
 

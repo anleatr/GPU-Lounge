@@ -2,6 +2,13 @@
 
 每个版本改了什么。下载与发布页见 [Releases](https://github.com/anleatr/GPU-Lounge/releases)。
 
+## [v1.0.0](https://github.com/anleatr/GPU-Lounge/releases/tag/v1.0.0)（2026-12-12）
+
+- 同时提供 macOS 14+ Apple 芯片 DMG 和 Windows x64 EXE。Mac 版使用原生窗口、菜单栏状态灯与登录钥匙串。
+- 「用户配置」新增 Cost 年度热力图，可从 AutoDL 同步按日账单，切换年份查看总额和消费天数，悬停查看单日消费。
+- 更新应用图标与页面布局，新增松石、瓷蓝、燕麦、极光、鸢尾和琥珀六种主题。存储位置、桌面提醒和通知选项集中到「设置」。
+- 优化余额 Token 面板展开时的布局。macOS 打包完成后自动清理临时应用副本。
+
 ## v0.4.4（2026-12-04）
 
 - 定时启动支持直接输入小时和分钟、粘贴完整时间，或在表单内点选小时和常用分钟。

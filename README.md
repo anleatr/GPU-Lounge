@@ -1,96 +1,98 @@
-# GPU Lounge · GPU候机室
+<div align="center">
+  <img src="public/icon.png" width="88" height="88" alt="GPU Lounge">
+  <h1>GPU Lounge · GPU 候机室</h1>
+  <p>在本机监测 AutoDL 空闲 GPU，预约新建或克隆实例，按天回看算力开销。</p>
+  <p>
+    <a href="https://github.com/anleatr/GPU-Lounge/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/anleatr/GPU-Lounge?color=117865&amp;label=release"></a>
+    <a href="https://github.com/anleatr/GPU-Lounge/actions/workflows/checks.yml"><img alt="构建检查" src="https://github.com/anleatr/GPU-Lounge/actions/workflows/checks.yml/badge.svg?branch=main"></a>
+    <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-117865"></a>
+  </p>
+  <p>
+    <a href="https://github.com/anleatr/GPU-Lounge/releases/latest"><b>下载桌面版</b></a> ·
+    <a href="docs/USER_GUIDE.md">使用指南</a> ·
+    <a href="CHANGELOG.md">更新日志</a> ·
+    <a href="https://github.com/anleatr/GPU-Lounge/issues">反馈问题</a>
+  </p>
+</div>
 
-Windows 和 macOS 本地桌面应用。连接自己的 AutoDL 账号后，可以建立 GPU 库存监测任务，发现符合条件的资源后自动创建实例，或克隆同地区的已关机实例。
+## 下载与安装
 
-## 使用
+桌面版内置运行环境，无需安装 Node.js，也不要求本机有独立显卡。准备好自己的 [AutoDL](https://www.autodl.com/) 账号和下表中的浏览器即可。
 
-- **用户配置**管理登录、账户名、余额和实例。桌面版启动时检查保存的登录，人工登录使用专用浏览器窗口，监测在后台运行。Windows 默认使用 Edge，macOS 优先使用 Chrome。已配置 Token 时余额每 10 分钟自动更新，也可手动刷新。
-- **资源监测**建立新建或迁移克隆任务。官方报价、时长、预算和扫描选项集中在高级设置中。
-- **任务队列**查看进度和日志、暂停或恢复任务、确认完成及删除任务。关闭主窗口后应用留在托盘，通过托盘菜单退出。
-- **通知设置**支持桌面提醒、AutoDL 微信和 HTTPS Webhook。
+| 系统 | v1.0.0 安装包 | 安装方式 |
+| --- | --- | --- |
+| macOS 14+ · Apple 芯片 | [下载 DMG · arm64](https://github.com/anleatr/GPU-Lounge/releases/download/v1.0.0/GPU-Lounge-1.0.0-macOS-arm64.dmg) | 将 GPU-Lounge 拖入「应用程序」，推出磁盘映像后启动。需安装 Chrome 或 Edge。 |
+| Windows 10 / 11 · x64 | [下载 EXE · x64](https://github.com/anleatr/GPU-Lounge/releases/download/v1.0.0/GPU-Lounge-1.0.0-Windows-x64-Setup.exe) | 运行安装程序，按向导选择目录，从「GPU候机室」快捷方式启动。需安装 Edge。 |
 
-自动执行任务会真实创建并开机，按 AutoDL 规则计费。手动确认完成或在冲突提示中继续创建，会解除对应旧任务的重复创建限制，可能产生重复租用。删除从队列移除任务，保留本地历史依据；有未核对提交的任务应先核对或确认完成。
+此版本的 macOS 应用采用临时签名，未经 Apple 公证。Windows 安装包未使用发布者证书签名。系统可能显示安全提示，请从 [GitHub Releases](https://github.com/anleatr/GPU-Lounge/releases) 下载并核对 SHA-256。
 
-## 开发环境
+## 第一次监测
 
-Windows 10/11 x64、Node.js 22.12+（建议 24）、npm、Microsoft Edge。应用本身不需要本机 GPU。首次安装开发依赖需要联网下载 Electron。
+1. 打开「用户配置」中的「打开专用浏览器」，在 AutoDL 页面登录。回到应用点击「检查登录」，核对账户和实例。
+2. 进入「资源监测」，选择新建实例或迁移克隆。同步 GPU 型号后，指定地区、型号、卡数和镜像。克隆时选择同地区已关机的源实例。
+3. 初次使用建议把「发现空卡后」改为 **只通知，停在提交之前**。选择立即监测或定时启动，再点击「创建任务」。
+4. 在「任务队列」查看扫描结果和日志。关闭主窗口后仍会在后台监测，请保持电脑联网且唤醒。彻底退出可使用菜单栏或系统托盘。
 
-~~~powershell
+> [!WARNING]
+> **自动创建并开机会产生真实费用。** 启用前请核对报价、预算和费用授权。遇到提交结果不明确的情况，请先在 AutoDL 控制台核对实例，避免重复租用。删除本地任务或退出应用不会关闭云端实例。
+
+## 日常使用
+
+| 页面 | 常用操作 |
+| --- | --- |
+| 用户配置 | 查看余额与代金券，同步实例，复制运行中实例的 SSH 登录指令。 |
+| Cost | 从「用户配置」同步按日账单。切换年份查看总花费和消费天数，悬停日期查看当天金额。 |
+| 资源监测 | 按地区和型号筛选空卡，设置预算、检查间隔与定时启动。迁移克隆可选择复制数据盘。 |
+| 任务队列 | 查看任务进度和日志，暂停、恢复或人工确认结果。 |
+| 设置 | 选择六种外观主题，配置桌面提醒、AutoDL 微信、HTTPS Webhook 或迁移本地数据。 |
+
+<details>
+<summary><b>余额和 Cost 的数据从哪里来？</b></summary>
+
+余额使用自己的 AutoDL 开发者 Token，配置后通常每 10 分钟更新一次。Cost 使用已登录的专用浏览器，读取该账户在 AutoDL「按日」账单中可见的全部分页。统计采用「消费」行的交易金额，不计充值和退款。可回溯时间取决于平台返回的记录。浅灰色表示当天无消费，留白表示没有账单覆盖。
+
+</details>
+
+<details>
+<summary><b>macOS 状态灯表示什么？</b></summary>
+
+自动执行任务开始后，Dock 和菜单栏图标会显示状态。绿色表示搜索中，蓝色表示已确认获取 GPU 且任务还在处理，黄色表示需要人工核对。仅通知、等待预约开始和已结束的任务不亮灯。
+
+</details>
+
+<details>
+<summary><b>数据存在哪里？如何迁移？</b></summary>
+
+桌面版通过「设置 → 数据存储」选择空目录，复制资料并重启，原目录会保留。macOS 默认目录为 `~/Library/Application Support/GPU-Lounge/runtime`，Windows 使用应用用户数据目录下的 `runtime`，网页模式默认使用项目下的 `.runtime`。
+
+任务、账单和专用浏览器会话保存在本机。选择记住凭据后，macOS 使用登录钥匙串，Windows 使用当前用户的系统加密服务。重新构建的 Mac 应用可能再次请求钥匙串授权。换电脑后请重新登录并配置凭据，勿公开运行目录、Token、Cookie 和 Webhook 地址。
+
+</details>
+
+## 从源码运行
+
+使用 Node.js 22.12 或更新版本，建议 Node.js 24。安装依赖后可直接运行本地网页服务。
+
+```sh
 git clone https://github.com/anleatr/GPU-Lounge.git
 cd GPU-Lounge
 npm ci
-npm run desktop:dev
-~~~
-
-也可以运行本地网页服务：
-
-~~~powershell
 npm start
-~~~
+```
 
-打开终端显示的本机地址，默认 http://127.0.0.1:8787 。停止网页服务使用 Ctrl+C 或 `npm run stop`。
+打开终端显示的地址，默认是 [127.0.0.1:8787](http://127.0.0.1:8787)。按 Ctrl+C 或运行 `npm run stop` 停止。不要让网页服务和桌面应用同时使用同一运行目录。
 
-## 构建 macOS 桌面版
-
-Apple 芯片 Mac 需要 Xcode 命令行工具、arm64 版 Node.js 22.12+ 和已安装的项目依赖。运行 `npm run desktop:mac` 后，双击 `desktop/out/mac-arm64/GPU-Lounge.app`，或分发同目录的 ZIP。打包脚本会将 Node 和 Playwright 放入应用。若 Node 发行版的 LICENSE 不在 bin 的上一级目录，可用 `NODE_LICENSE` 指定其路径。
-
-成品适用于 macOS 14 及以上版本。登录使用“应用程序”中的 Google Chrome 或 Microsoft Edge。默认数据目录为 `~/Library/Application Support/GPU-Lounge/runtime`，选中“记住”时使用 macOS 登录钥匙串保护凭据。关闭窗口可继续监测，从菜单栏重新打开窗口，按 ⌘Q 退出。Dock 应用图标和菜单栏芯片图标会显示自动执行任务的状态灯：绿色表示搜索中，蓝色表示已确认占到 GPU 且任务仍在处理，黄色表示需要人工确认。仅监测、预约未开始和已结束的任务不亮灯。
-
-## 构建 Windows 桌面版
-
-~~~powershell
-npm run desktop:pack
-npm run desktop:dist
-~~~
-
-- `desktop:pack` 生成可直接运行的 `desktop/out/win-unpacked/`。分发时保留整个文件夹。
-- `desktop:dist` 生成 `desktop/out/*-Setup.exe`。安装后创建「GPU候机室」快捷方式。
-- Electron 和打包工具均在本项目的 `devDependencies` 中固定版本，由 `package-lock.json` 锁定。构建不依赖其他项目目录。
-- 源码仓库不提交构建结果。安装包需要分发时，可单独上传到 GitHub Releases。
-
-## 验证
-
-~~~powershell
-npm run check
-npm test
-npm run test:tasks-ui
-npm run test:queue-ui
-~~~
-
-单元、接口及界面测试使用独立临时目录和合成数据。上述检查不登录真实账号、不租用 GPU。完整 UI 回归命令见 [开发指南](docs/DEVELOPMENT.md)。CI 在 Windows 上运行语法、单元及核心 UI 回归。
-
-## 数据与配置
-
-`AUTODL_RUNTIME_DIR` 可以统一指定初始任务与登录资料位置。桌面版也可从窗口右上角的「数据存储」选择空文件夹，复制资料并重启。软件会记住所选目录，保留旧目录作为备份。未指定时，桌面版使用 Electron 用户数据目录下的 `runtime/`，网页服务使用项目下的 `.runtime/`。从网页版本切换到桌面版时，可把该变量指向原有目录，先正常退出原服务再启动桌面版。
-
-~~~powershell
-$env:AUTODL_RUNTIME_DIR = 'D:\GPUWatch\runtime'
-npm run desktop:dev
-~~~
-
-该目录包含任务、提交记录、通知设置、专用浏览器资料及加密凭据。运行资料、缓存、日志、依赖、安装包和测试生成图片均不提交到 Git。更换电脑后重新登录和配置凭据。
-
-其他可选环境变量：
-
-| 变量 | 用途 |
+| 命令 | 用途 |
 | --- | --- |
-| `PORT` | 网页服务端口，默认 8787；桌面版分配本机可用端口 |
-| `AUTODL_BROWSER_CHANNEL` | Playwright 浏览器通道，桌面版默认 `msedge` |
-| `AI_TEST_BROWSER` | 历史命名的 UI 测试浏览器可执行路径 |
-| `PLAYWRIGHT_BROWSERS_PATH` | Playwright 浏览器下载与查找位置 |
+| `npm run desktop:dev` | 启动 Electron 开发窗口 |
+| `npm run desktop:mac` | 在 Apple 芯片 Mac 上构建原生桌面版，输出 DMG 和 ZIP |
+| `npm run desktop:dist` | 在 Windows x64 上生成 NSIS 安装程序 |
+| `npm run check`、`npm test` | 运行语法检查、单元和接口测试 |
 
-## 项目结构
+构建结果位于 `desktop/out/`。macOS 构建需要 Xcode 命令行工具和 arm64 版 Node.js。更多环境变量、打包细节与界面测试见[开发指南](docs/DEVELOPMENT.md)。
 
-| 路径 | 内容 |
-| --- | --- |
-| `desktop/` | Electron 入口、图标和 Windows 打包配置 |
-| `public/` | 共用界面 |
-| `src/` | 本地服务、任务引擎、网页适配器和数据存储 |
-| `tests/` | 单元与接口测试及合成夹具 |
-| `scripts/` | UI 回归和诊断入口 |
-| `docs/` | 开发、使用及历史验证记录 |
-| `eval/` | 已移除 AI 选卡功能的历史评测资料，仅供追溯 |
+## 参与项目
 
-## 许可证
+欢迎提交 [Issue](https://github.com/anleatr/GPU-Lounge/issues) 或 Pull Request。反馈问题时请附上系统、应用版本、复现步骤和脱敏后的错误信息。修改任务提交逻辑时，请使用合成数据覆盖失败和重复请求场景。
 
-MIT，见 [LICENSE](LICENSE)。本项目基于 [cc2025cheng/Stop-Manually-Refreshing-AutoDL-GPU](https://github.com/cc2025cheng/Stop-Manually-Refreshing-AutoDL-GPU) 演进。第三方组件说明见 [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)。
+GPU Lounge 是独立的社区项目，与 AutoDL 官方无隶属关系。项目基于 [Stop-Manually-Refreshing-AutoDL-GPU](https://github.com/cc2025cheng/Stop-Manually-Refreshing-AutoDL-GPU) 演进，采用 [MIT 许可证](LICENSE)。详见[第三方组件说明](docs/THIRD_PARTY.md)。

@@ -2,7 +2,7 @@
 
 ## 安装和运行
 
-在项目根目录运行 `npm ci`，按锁文件安装全部开发依赖。使用 `npm run desktop:dev` 启动 Electron，使用 `npm start` 启动网页服务。构建环境为 Windows x64，建议使用 Node.js 24。
+在项目根目录运行 `npm ci`，按锁文件安装全部开发依赖。使用 `npm run desktop:dev` 启动 Electron，使用 `npm start` 启动网页服务。Windows x64 使用 Electron，macOS 14+ Apple 芯片版使用 Swift 和 WebKit。建议使用 Node.js 24。
 
 若已安装桌面版正在使用同一运行目录，先从托盘正常退出。开发或测试不要同时打开两份程序操控同一个 AutoDL 会话。
 
@@ -24,7 +24,25 @@
 
 修改业务代码后运行 `check` 与单元测试，再运行相关 UI 回归。涉及任务提交、人工完成或删除时，应覆盖失败回滚、重复请求、运行中互斥和原提交记录保留。
 
+## 运行配置
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `AUTODL_RUNTIME_DIR` | 设置初始运行目录。切换运行方式前先退出正在使用该目录的应用 |
+| `PORT` | 网页模式端口，默认为 8787。桌面应用分配可用的本机端口 |
+| `AUTODL_BROWSER_CHANNEL` | 指定 Playwright 浏览器通道，例如 `msedge` 或 `chrome` |
+| `AI_TEST_BROWSER` | 为界面测试指定浏览器可执行文件的绝对路径 |
+| `PLAYWRIGHT_BROWSERS_PATH` | 指定 Playwright 的浏览器缓存位置 |
+
 ## 打包
+
+### macOS arm64
+
+安装 Xcode 命令行工具和 arm64 版 Node.js。运行 `npm run desktop:mac`，在 `desktop/out/mac-arm64/` 获取 DMG 和 ZIP。可通过 `NODE_BINARY` 指定 Node 可执行文件，`NODE_LICENSE` 指向同一发行版的 LICENSE 文件。脚本会将 Node、对应许可和 Playwright 放入应用，并清理临时 App。
+
+要重新封装已有应用，可运行 `bash desktop/macos/package-dmg.sh /Applications/GPU-Lounge.app desktop/out/mac-arm64`。此步骤沿用原签名和版本。当前构建使用临时签名，未做 Apple 公证。
+
+### Windows x64
 
 `npm run desktop:pack` 生成直接运行目录，`npm run desktop:dist` 生成安装包。开发依赖中的 Electron 提供构建运行环境，打包配置位于 `desktop/builder.json`。所有构建输出在 `desktop/out/`，已被 Git 忽略。
 
