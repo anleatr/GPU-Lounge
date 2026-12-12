@@ -111,6 +111,11 @@ jobs:
           $installer = Get-Item "desktop/out/GPU-Lounge-$env:VERSION-Windows-x64-Setup.exe"
           if ($installer.Length -lt 1MB) { throw 'Incomplete installer' }
           foreach ($file in @($installer, $app)) {
+            # Windows stores major.minor.patch.build in the fixed version resource.
+            $info = $file.VersionInfo
+            $version = "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart)"
+            Write-Host "$($file.Name) product $($info.ProductVersion), release $version"
+            if ($version -ne $env:VERSION) { throw "Expected $env:VERSION, found $version" }
             $reader = [System.IO.BinaryReader]::new($file.OpenRead())
             try {
               if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Missing DOS header' }
@@ -120,7 +125,6 @@ jobs:
               if ($file -eq $app -and $reader.ReadUInt16() -ne 0x8664) { throw 'Expected x64 app' }
             } finally { $reader.Dispose() }
           }
-          if ($app.VersionInfo.ProductVersion -ne $env:VERSION) { throw 'Incorrect app version' }
       - run: npm run test:desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
