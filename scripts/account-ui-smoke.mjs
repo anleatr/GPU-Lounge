@@ -116,7 +116,9 @@ try {
  rows[1]={...runningRow,running:false,stopped:true};
  await page.locator('#sync-instances').click();
  await sshRow.getByText('北京B区 · 已关机').waitFor();
- assert.equal(await sshRow.locator('code').count(),0);
+ assert.equal(await sshRow.locator('.instance-id').textContent(),runningRow.id);
+ assert.equal(await sshRow.locator('.instance-ssh').count(),0);
+ assert.equal((await sshRow.textContent()).includes(sshCommand),false);
  assert.equal(await sshRow.locator('[data-instance-ssh]').count(),0);
  assert.deepEqual(sshReads,['syntheticrunning-abcdef12']);
  rows[1]=runningRow;
