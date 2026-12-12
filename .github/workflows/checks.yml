@@ -17,6 +17,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npm test
+      - name: Run tests after loading Windows PowerShell for DPAPI
+        shell: powershell
+        run: |
+          # Cold PowerShell startup can exceed the app's 15 s timeout under parallel test load.
+          Add-Type -AssemblyName System.Security
+          node --test --test-concurrency=1 "tests/*.test.mjs"
       - run: npm run test:tasks-ui
       - run: npm run test:queue-ui
