@@ -2,6 +2,12 @@
 
 每个版本改了什么。下载与发布页见 [Releases](https://github.com/anleatr/GPU-Lounge/releases)。
 
+## [v1.0.1](https://github.com/anleatr/GPU-Lounge/releases/tag/v1.0.1)（2026-12-12）
+
+- 桌面版支持自动检查正式版本、应用内提醒、手动检查和按平台下载。可在设置中关闭自动检查。
+- 安装包支持取消下载、重启后复核复用和安装前再次检查。监测、预约或核对提交时暂缓安装。
+- Release 新增独立的 `SHA256SUMS.txt`，供校验安装包及 GitHub API 限流时使用。
+
 ## [v1.0.0](https://github.com/anleatr/GPU-Lounge/releases/tag/v1.0.0)（2026-12-12）
 
 - 同时提供 macOS 14+ Apple 芯片 DMG 和 Windows x64 EXE。Mac 版使用原生窗口、菜单栏状态灯与登录钥匙串。

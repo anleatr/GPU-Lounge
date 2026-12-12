@@ -65,6 +65,8 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           app="$mount/GPU-Lounge.app"
           test "$(readlink "$mount/Applications")" = /Applications
+          test -s "$app/Contents/Resources/app/desktop/updates.mjs"
+          test -s "$app/Contents/Resources/app/public/updates.js"
           test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = "$VERSION"
           codesign --verify --deep --strict "$app"
           lipo "$app/Contents/MacOS/GPU-Lounge" -verify_arch arm64
@@ -162,7 +164,9 @@ jobs:
           notes="$RUNNER_TEMP/notes.md"
           cp "../docs/releases/$tag.md" "$notes"
           printf '\n## SHA-256\n\n```text\n' >> "$notes"
-          sha256sum "$mac" "$win" >> "$notes"
+          sha256sum "$mac" "$win" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          cat SHA256SUMS.txt >> "$notes"
           printf '```\n' >> "$notes"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "GPU Lounge $VERSION" --notes-file "$notes" --latest "$mac" "$win"
+            --title "GPU Lounge $VERSION" --notes-file "$notes" --latest "$mac" "$win" SHA256SUMS.txt

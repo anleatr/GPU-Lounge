@@ -50,6 +50,12 @@
 
 发布前在 Windows 上验证安装、启动、托盘退出和升级。源码提交不包含构建产物。发布安装包时使用 GitHub Releases，发布版本应更新 `package.json` 与锁文件中的版本号，并记录变更。
 
+## 发布与更新
+
+Windows 主进程和 macOS 本地服务共用 `desktop/updates.mjs`，界面通过桌面桥接发送固定操作。运行 `node --test tests/updates.test.mjs` 可用合成发布数据检查两个平台的安装包选择、限流回退、校验、取消、缓存恢复和任务互斥。Windows 的 `npm run test:desktop` 也检查打包后的版本通知和状态切换。
+
+正式发布时同步修改 `package.json`、锁文件、README 和更新日志，新增 `docs/releases/vX.Y.Z.md`。在 main 上用提交信息 `Release GPU Lounge vX.Y.Z` 触发发布，或在该分支手动运行 Release 工作流。使用新的三段式版本号。保留现有的 macOS arm64、Windows x64 文件名格式和 `SHA256SUMS.txt`，确保现有客户端可识别更新。
+
 ## 版本控制边界
 
 提交源码、锁文件、静态图标、必要文档和测试。不要提交 `node_modules/`、`desktop/out/`、运行目录、浏览器资料、Token、日志、下载缓存、测试临时图片及本机生成的安装文件。

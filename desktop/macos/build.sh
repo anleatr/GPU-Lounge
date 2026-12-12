@@ -27,7 +27,7 @@ xcrun swiftc -O -target arm64-apple-macos14.0 -module-cache-path "${TMPDIR:-/tmp
 cp "$node_bin" "$app/Contents/Helpers/node"
 cp "$node_license" "$resources/Node-LICENSE.txt"
 cp -R public src package.json LICENSE "$payload/"
-cp desktop/data-directory.mjs desktop/task-indicator.mjs "$payload/desktop/"
+cp desktop/data-directory.mjs desktop/task-indicator.mjs desktop/updates.mjs "$payload/desktop/"
 cp desktop/macos/service.mjs "$payload/desktop/macos/"
 cp -R node_modules/playwright node_modules/playwright-core "$payload/node_modules/"
 find "$payload" -type f -exec chmod 644 {} +

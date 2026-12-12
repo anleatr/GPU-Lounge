@@ -5,6 +5,7 @@
   <meta name="local-token" content="__LOCAL_TOKEN__">
   <title>GPU 候机室 · AutoDL 监测台</title>
   <link rel="icon" type="image/png" href="/icon.png"><link rel="stylesheet" href="/style.css">
+  <script src="/updates.js" defer></script>
   <script src="/schedule.js" defer></script><script src="/app.js" defer></script><script src="/account.js" defer></script><script src="/daily-bills.js" defer></script><script src="/images.js" defer></script>
 </head>
 <body>
@@ -195,6 +196,10 @@
         <button id="data-storage" class="utility hidden" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg><span>数据存储</span>
         </button>
+        <button id="check-updates" class="utility" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-3L3 10m0-5v5h5m-4 4a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/></svg>
+          <span>检查更新</span>
+        </button>
         <button id="desktop-notify" type="button" class="utility" title="开启桌面提醒">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9ZM10 20a2.5 2.5 0 0 0 4 0"/></svg><span>桌面提醒</span>
         </button>
@@ -219,6 +224,26 @@
       </form>
     </section>
   </main>
+  <aside id="update-notice" role="status" hidden>
+    <img src="/icon.png" width="36" height="36" alt="">
+    <button id="view-update" type="button"><strong id="notice-version"></strong><span>查看更新 ↗</span></button>
+    <button id="dismiss-update" class="icon-button" aria-label="稍后提醒" type="button">×</button>
+  </aside>
+  <dialog id="update-dialog" aria-labelledby="update-title">
+    <div class="dialog-top"><h2 id="update-title">软件更新</h2><button class="icon-button" id="close-update" aria-label="关闭" type="button">×</button></div>
+    <div class="update-product">
+      <img src="/icon.png" width="54" height="54" alt="">
+      <div><strong>GPU Lounge</strong><div id="installed-version"></div></div>
+      <button id="update-notes" class="text-button" type="button" hidden>版本说明 ↗</button>
+    </div>
+    <p id="update-status" role="status"></p>
+    <progress id="update-progress" max="100" aria-label="下载进度" hidden></progress>
+    <p id="update-error" class="error" role="alert" hidden></p>
+    <div class="update-controls">
+      <label class="switch-label">自动检查更新<input id="update-auto" type="checkbox"></label>
+      <button class="button primary" id="update-action" type="button">检查更新</button>
+    </div>
+  </dialog>
   <div id="toast" role="status" aria-live="polite" class="toast hidden"></div>
   <dialog id="task-dialog"><div class="dialog-top"><h2 id="detail-title">任务详情</h2><button id="close-dialog" class="icon-button" aria-label="关闭详情">×</button></div><div id="detail-content"></div></dialog>
   <dialog id="task-conflict-dialog" aria-labelledby="conflict-title">

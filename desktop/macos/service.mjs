@@ -1,4 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { DesktopUpdates } from '../updates.mjs';
 import { createInterface } from 'node:readline';
 import { createApplication } from '../../src/server.mjs';
 import { AppError } from '../../src/errors.mjs';
@@ -28,13 +30,14 @@ const secretProtector = {
   },
 };
 
-let service, runtimeDir, timer, closing = false;
+let service, runtimeDir, timer, updates, closing = false;
 async function stop(destination) {
   if (closing) return;
   closing = true;
   clearInterval(timer);
   let code = destination ? 75 : 0;
   try {
+    await updates?.stop();
     await service?.close(destination ? () => migrateRuntime(runtimeDir, destination, userData) : undefined);
   } catch (error) {
     emit('error', { message: error.message });
@@ -47,13 +50,22 @@ async function stop(destination) {
 try {
   runtimeDir = runtimeDirectory(userData);
   service = createApplication({ runtimeDir, desktopSession: true, secretProtector, onStop: () => stop() });
+  const open = target => promisify(execFile)('/usr/bin/open', [target]);
+  updates = new DesktopUpdates({
+    userData, service, emit: state => emit('update', { state }),
+    openInstaller: open, openLink: open, busy: () => closing, quit: () => void stop(),
+  });
   const commands = createInterface({ input: process.stdin });
   commands.on('close', () => { void stop(); });
   commands.on('line', async line => {
     try {
       const command = JSON.parse(line);
       if (command.type === 'stop') await stop();
-      if (command.type === 'migrate') await stop(await emptyDestination(runtimeDir, command.directory));
+      if (command.type === 'update') await updates.command(command.action);
+      if (command.type === 'migrate') {
+        const target = await emptyDestination(runtimeDir, command.directory);
+        if (updates.state.status !== 'opening') await stop(target);
+      }
     } catch (error) { emit('error', { message: error.message }); }
   });
   process.on('SIGTERM', () => { void stop(); });
@@ -63,6 +75,7 @@ try {
     service.server.listen(0, '127.0.0.1', resolve);
   });
   emit('ready', { port: service.server.address().port, runtimeDir });
+  updates.start();
   let lastState, notificationCount = service.store.data.notifications.length;
   timer = setInterval(() => {
     const state = taskIndicator(service.store.tasks());

@@ -192,7 +192,9 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
     if(!data || typeof data!=='object' || Array.isArray(data)) fail('JSON','请求正文必须是 JSON 对象');
     return data;
   }
+  let installing = false, modifying = 0;
   const server = http.createServer(async(req,res)=>{
+    let writing = false;
     res.setHeader('X-Content-Type-Options','nosniff'); res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Cross-Origin-Resource-Policy','same-origin');
@@ -213,6 +215,9 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         if(req.method !== 'POST') fail('METHOD','不支持的请求方法',{status:405});
         if(!(req.headers['content-type'] || '').startsWith('application/json')) fail('CONTENT_TYPE','控制请求需使用 JSON',{status:415});
         const data = await body(req);
+        if (installing) fail('BUSY','正在打开安装包，请稍后重试',{status:409});
+        writing = true;
+        modifying++;
         // 正常停止本地后台：等待当前页面操作结束、保存状态、关闭专用浏览器。不关闭云端实例。
         if(url.pathname === '/api/server/stop') {
           if(data.confirm !== true) fail('CONFIRM','请明确确认停止本地后台',{status:400});
@@ -427,7 +432,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         res.writeHead(200, {'Content-Type':'image/png', 'Cache-Control':'no-cache'});
         return res.end(icon);
       }
-      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/account.js':'account.js','/images.js':'images.js','/schedule.js':'schedule.js','/daily-bills.js':'daily-bills.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
+      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/account.js':'account.js','/images.js':'images.js','/schedule.js':'schedule.js','/updates.js':'updates.js','/daily-bills.js':'daily-bills.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
       const asset=assets[url.pathname];
       if(!asset) fail('NOT_FOUND','页面不存在',{status:404});
       const contentType=asset.endsWith('.css')?'text/css':asset.endsWith('.js')?'text/javascript':asset.endsWith('.svg')?'image/svg+xml':'text/html';
@@ -439,11 +444,18 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         ...error.conflict, name: redact(error.conflict.name), lastError: error.conflict.lastError ? redact(error.conflict.lastError) : null,
       } : null;
       json(res,error.status || 500,{error:error.code || 'INTERNAL',message:redact(messageOf(error)),...(conflict ? { conflict } : {})});
+    } finally {
+      if (writing) modifying--;
     }
   });
   if(startEngine) engine.start();
   let closing;
-  return {server,store,engine,adapters,wallet,token,close(afterClose){
+  function reserveUpdate() {
+    if (!desktopSession || closing || installing || modifying || engine.hasUpdateBlocker()) return null;
+    installing = true;
+    return () => { installing = false; };
+  }
+  return {server,store,engine,adapters,wallet,token,reserveUpdate,close(afterClose){
     if (!closing) closing = (async () => {
       wallet.close();
       const closed = new Promise(resolve => server.close(resolve));

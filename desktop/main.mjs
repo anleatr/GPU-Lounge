@@ -1,5 +1,6 @@
-import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, session, ipcMain } from 'electron';
+import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, session, ipcMain, shell } from 'electron';
 import path from 'node:path';
+import { DesktopUpdates } from './updates.mjs';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createApplication } from '../src/server.mjs';
@@ -8,7 +9,7 @@ import { taskIndicator, badgeBitmap } from './task-indicator.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const icon = nativeImage.createFromPath(path.join(directory, 'icon.png'));
-let service, window, tray, runtimeDir, migrating = false, quitting = false;
+let service, updates, window, tray, runtimeDir, migrating = false, quitting = false;
 function show() {
   if (!window || window.isDestroyed()) return;
   if (window.isMinimized()) window.restore();
@@ -18,12 +19,12 @@ function show() {
 async function quit() {
   if (quitting || migrating) return;
   quitting = true;
-  try { await service?.close(); }
+  try { await updates?.stop(); await service?.close(); }
   catch (error) { dialog.showErrorBox('退出失败', error.message); }
   finally { app.quit(); }
 }
 async function changeDataDirectory() {
-  if (migrating || quitting) return;
+  if (migrating || quitting || updates?.state.status === 'opening') return;
   migrating = true;
   let restart = false;
   try {
@@ -45,6 +46,7 @@ async function changeDataDirectory() {
     });
     if (response !== 0) return;
     restart = true;
+    await updates.stop();
     await service.close(() => migrateRuntime(runtimeDir, destination, app.getPath('userData')));
   } catch (error) {
     dialog.showErrorBox('数据迁移失败', error.message);
@@ -69,6 +71,23 @@ async function start() {
   window = new BrowserWindow({ title:'AutoDL GPU 候机室', width:1320, height:900, minWidth:800, minHeight:600, icon,
     show:false, webPreferences:{ nodeIntegration:false, contextIsolation:true, sandbox:true, backgroundThrottling:false, preload:path.join(directory, 'preload.cjs') } });
   window.removeMenu();
+  const sendUpdate = state => {
+    if (!window.isDestroyed()) window.webContents.send('desktop:update-state', state);
+  };
+  updates = new DesktopUpdates({
+    userData: app.getPath('userData'), service, emit: sendUpdate,
+    busy: () => migrating || quitting,
+    openLink: url => shell.openExternal(url),
+    openInstaller: async file => {
+      if (await shell.openPath(file)) throw new Error('open-failed');
+    },
+    quit,
+  });
+  ipcMain.on('desktop:update', (event, action) => {
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
+        new URL(event.senderFrame.url).origin !== origin || typeof action !== 'string') return;
+    void updates.command(action);
+  });
   ipcMain.on('desktop:change-data-directory', event => {
     if (event.senderFrame === window.webContents.mainFrame) void changeDataDirectory();
   });
@@ -78,7 +97,8 @@ async function start() {
     callback(contents === window.webContents && new URL(contents.getURL()).origin === origin && permission === 'notifications'));
   tray = new Tray(icon.resize({width:32,height:32}));
   tray.setToolTip('AutoDL GPU 候机室');
-  tray.setContextMenu(Menu.buildFromTemplate([{ label:'打开监测台', click:show }, { type:'separator' }, { label:'退出', click:quit }]));
+  tray.setContextMenu(Menu.buildFromTemplate([{ label:'打开监测台', click:show },
+    { label:'检查更新…', click:() => { show(); sendUpdate({ open: true }); } }, { type:'separator' }, { label:'退出', click:quit }]));
   tray.on('click', show);
   const badges = new Map();
   let lastIndicator = null;
@@ -99,6 +119,7 @@ async function start() {
   window.on('show', () => { lastIndicator = undefined; });
   window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
   await window.loadURL(origin);
+  updates.start();
   show();
 }
 if (!app.requestSingleInstanceLock()) app.quit();

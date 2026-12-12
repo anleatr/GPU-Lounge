@@ -19,12 +19,18 @@
 
 桌面版内置运行环境，无需安装 Node.js，也不要求本机有独立显卡。准备好自己的 [AutoDL](https://www.autodl.com/) 账号和下表中的浏览器即可。
 
-| 系统 | v1.0.0 安装包 | 安装方式 |
+| 系统 | v1.0.1 安装包 | 安装方式 |
 | --- | --- | --- |
-| macOS 14+ · Apple 芯片 | [下载 DMG · arm64](https://github.com/anleatr/GPU-Lounge/releases/download/v1.0.0/GPU-Lounge-1.0.0-macOS-arm64.dmg) | 将 GPU-Lounge 拖入「应用程序」，推出磁盘映像后启动。需安装 Chrome 或 Edge。 |
-| Windows 10 / 11 · x64 | [下载 EXE · x64](https://github.com/anleatr/GPU-Lounge/releases/download/v1.0.0/GPU-Lounge-1.0.0-Windows-x64-Setup.exe) | 运行安装程序，按向导选择目录，从「GPU候机室」快捷方式启动。需安装 Edge。 |
+| macOS 14+ · Apple 芯片 | [下载 DMG · arm64](https://github.com/anleatr/GPU-Lounge/releases/download/v1.0.1/GPU-Lounge-1.0.1-macOS-arm64.dmg) | 将 GPU-Lounge 拖入「应用程序」，推出磁盘映像后启动。需安装 Chrome 或 Edge。 |
+| Windows 10 / 11 · x64 | [下载 EXE · x64](https://github.com/anleatr/GPU-Lounge/releases/download/v1.0.1/GPU-Lounge-1.0.1-Windows-x64-Setup.exe) | 运行安装程序，按向导选择目录，从「GPU候机室」快捷方式启动。需安装 Edge。 |
 
 此版本的 macOS 应用采用临时签名，未经 Apple 公证。Windows 安装包未使用发布者证书签名。系统可能显示安全提示，请从 [GitHub Releases](https://github.com/anleatr/GPU-Lounge/releases) 下载并核对 SHA-256。
+
+### 版本更新
+
+**从 1.0.0 升级时，请先手动安装 1.0.1。** 从 1.0.1 起，桌面版默认在启动约 15 秒后检查 GitHub 正式版，运行期间每 12 小时检查一次。出现右下角提醒时，点击「查看更新」即可下载适合本机的安装包。在「设置 → 检查更新」可手动检查、关闭自动检查或查看版本说明。
+
+下载和安装分别需要确认。安装前请暂停监测与预约任务，等待当前操作和提交核对结束。点击「退出并打开安装包」后，按系统提示完成替换或安装。详见[使用指南](docs/USER_GUIDE.md#软件更新)。
 
 ## 第一次监测
 

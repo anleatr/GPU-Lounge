@@ -76,6 +76,10 @@ export class Engine {
       }
     }
   }
+  hasUpdateBlocker() {
+    return this.busy || this.stopping || this.waitingBrowserRequests > 0 ||
+      this.store.tasks().some(task => !task.deletedAt && (ACTIVE.has(task.state) || task.state === 'reconciling'));
+  }
   start() { if (!this.timer) this.timer = setInterval(() => this.tick().catch(e => console.error(redact(messageOf(e)))), 500); }
   async stop() { this.stopping = true; clearInterval(this.timer); this.timer = null;
     while (this.busy) await new Promise(resolve => setTimeout(resolve, 50)); }

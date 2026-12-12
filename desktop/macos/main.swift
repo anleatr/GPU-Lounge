@@ -27,6 +27,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let bridge = """
         const desktopCall = name => window.webkit.messageHandlers.gpuLounge.postMessage(name);
         window.desktopStorage = { changeDirectory: () => desktopCall('storage') };
+        window.desktopUpdates = {
+            send: action => desktopCall('update:' + action),
+            onState: listener => window.addEventListener('gpu-update', event => listener(event.detail))
+        };
         window.macDesktop = {
             requestNotifications: () => desktopCall('notifications'),
             setAppearance: scheme => desktopCall('appearance:' + scheme)
@@ -52,6 +56,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private func configureMenus() {
         let main = NSMenu()
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "检查更新…", action: #selector(checkUpdates), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏" + title, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "退出" + title, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
         main.addItem(withTitle: appMenu.title, action: nil, keyEquivalent: "").submenu = appMenu
@@ -81,9 +87,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         }
         let tray = NSMenu()
         tray.addItem(withTitle: "打开监测台", action: #selector(showWindow), keyEquivalent: "").target = self
+        tray.addItem(withTitle: "检查更新…", action: #selector(checkUpdates), keyEquivalent: "").target = self
         tray.addItem(.separator())
         tray.addItem(withTitle: "退出" + title, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "").target = NSApp
         statusItem.menu = tray
+    }
+
+    private func deliverUpdate(_ state: [String: Any]) {
+        web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('gpu-update', { detail: state }))",
+            arguments: ["state": state], in: nil, in: .page, completionHandler: nil)
+    }
+
+    @objc private func checkUpdates() {
+        showWindow()
+        deliverUpdate(["open": true])
     }
 
     @objc private func showWindow() {
@@ -157,6 +174,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
             web.load(URLRequest(url: url))
         case "status":
             updateTaskLight((message["state"] as? String).flatMap(TaskLight.init(rawValue:)))
+        case "update":
+            if let state = message["state"] as? [String: Any] { deliverUpdate(state) }
         case "notification":
             guard let id = message["id"] as? String, let name = message["title"] as? String,
                   let text = message["message"] as? String else { return }
@@ -256,6 +275,11 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                                replyHandler: @escaping (Any?, String?) -> Void) {
         guard message.frameInfo.isMainFrame, isLocal(message.frameInfo.request.url), !quitting else {
             replyHandler(nil, "监测台尚未连接"); return
+        }
+        if let name = message.body as? String, name.hasPrefix("update:") {
+            send(["type": "update", "action": String(name.dropFirst(7))])
+            replyHandler(true, nil)
+            return
         }
         switch message.body as? String {
         case "appearance:light", "appearance:dark":
