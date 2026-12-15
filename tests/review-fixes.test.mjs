@@ -51,7 +51,7 @@ test('点击前余额接口偶发失败：有限次退避后继续监测，不�
   f.adapter.submit = async (task, q, mark, beforeClick) => { f.advance(16000); await beforeClick(q); mark(); return { instanceId: 'synthetic-x', acceptedAt: f.clock() }; };
   await f.engine.tick();
   assert.equal(f.task.state, 'watching'); assert.match(f.task.lastError, /第 1\/5 次自动重试/); assert.equal(f.store.data.notifications.some(n => n.event === 'attention'), false);
-  f.advance(60000); await f.engine.tick(); assert.equal(f.task.state, 'verifying');
+  f.advance(60000); await f.engine.tick(); assert.equal(f.task.state, 'completed');
   const g = fixture(t, { balanceGuard: true, availableAfter: 3 });
   g.engine.wallet = new Wallet({ store: g.store, clock: g.clock, fetchImpl: async () => ok() });
   await g.engine.tick(); assert.equal(g.task.state, 'watching'); assert.equal(g.store.data.notifications.filter(n => n.event === 'balance-low').length, 1);
@@ -59,7 +59,7 @@ test('点击前余额接口偶发失败：有限次退避后继续监测，不�
   for (let i = 0; i < 3; i++) await g.due(20000);
   assert.equal(g.task.state, 'watching'); assert.equal(g.submissions, 0); assert.equal(g.store.data.notifications.filter(n => n.event === 'balance-low').length, 1);
   g.engine.wallet.setToken('synthetic-wallet-token'); await g.due(20000);
-  assert.equal(g.task.balanceLow, null); assert.equal(g.task.state, 'verifying');
+  assert.equal(g.task.balanceLow, null); assert.equal(g.task.state, 'completed');
 });
 test('正常停止后台恰好在点击之前：不转“需要处理”、不发通知，重启后继续监测', async t => {
   const f = fixture(t); let stopping;
@@ -77,15 +77,14 @@ test('点击结果不明的自动核对从实际点击时算起 2 分钟，不�
   const status = await adapter.reconcileUnclear({ ...f.task, operation: { ...f.task.operation, at: Date.now() - 150000, clickedAt: Date.now() - 100000 } });
   assert.equal(status.pending, true);
 });
-test('数据盘复制超过 30 分钟转“需要处理”后恢复：重新等待 30 分钟，复制完成后自动完成', async t => {
+test('确认目标实例后不再等待数据盘，也不会在 30 分钟后超时', async t => {
   const f = fixture(t, { mode: 'clone' });
   await f.engine.tick();
-  const id = f.task.operation.receipt.instanceId; let copied = false;
-  f.adapter.reconcile = async () => ({ instance: { id, running: true, gpuVerified: true, copyComplete: copied, progress: copied ? '数据盘复制完成' : '数据盘复制中' } });
-  f.advance(31 * 60000); await f.engine.tick(); assert.equal(f.task.state, 'attention');
-  f.engine.control(f.task, 'resume'); f.advance(1000); await f.engine.tick();
-  assert.equal(f.task.state, 'verifying'); assert.equal(f.store.data.notifications.filter(n => n.event === 'verify-timeout').length, 1);
-  copied = true; f.advance(60000); await f.engine.tick(); assert.equal(f.task.state, 'completed');
+  f.advance(31 * 60000);
+  await f.engine.tick();
+  assert.equal(f.task.state, 'completed');
+  assert.equal(f.store.data.notifications.some(n => n.event === 'verify-timeout'), false);
+  assert.equal(f.submissions, 1);
 });
 test('旧价格上限策略按分比较：1.1 × 3 等于上限 3.3 时仍合格', () => {
   const config = testConfig({ gpuCount: 3, maxGpuHourly: 1.1, maxTotalHourly: 3.3 });
@@ -110,7 +109,7 @@ test('起租卡数不符的主机 30 分钟内不选，下一轮改选其他主�
   await f.engine.tick();
   assert.equal(f.task.state, 'watching'); assert.equal(f.task.hostCooldowns[0].hostId, 'synthetic-target-host'); assert.equal(f.task.hostCooldowns[0].until - f.clock(), 30 * 60000);
   assert.ok(f.task.logs.some(l => /合成922机约 30 分钟内不再选择/.test(l.message)));
-  await f.due(20000); assert.equal(f.task.state, 'verifying'); assert.equal(f.task.operation.quote.host.id, 'synthetic-other-host');
+  await f.due(20000); assert.equal(f.task.state, 'completed'); assert.equal(f.task.operation.quote.host.id, 'synthetic-other-host');
 });
 test('租多卡时钱包余额（不含代金券）需大于 10 元：不足时不核验、不提交，继续监测；充值后恢复', async t => {
   const f = fixture(t, { balanceGuard: true, gpuCount: 2 });

@@ -10,7 +10,7 @@ if (!(await alive())) { console.log('端口 ' + port + ' 上没有运行中的�
 const info = await inspectRunningBackend(port);
 if (info.kind === 'unreachable') { console.error('无法从本机页面读取访问令牌或状态，未停止后台'); process.exit(1); }
 if (info.kind === 'legacy') {
-  console.error('当前运行的是不支持此命令的旧版后台。请在其启动窗口按 Ctrl+C；没有窗口时，确认控制台中没有“提交中/验证实例与数据/等待绑定核对”的任务后，在任务管理器按 PID 结束该 node.exe（PID 可用 Get-NetTCPConnection -LocalPort ' + port + ' -State Listen 查询）。');
+  console.error('当前运行的是不支持此命令的旧版后台。请在其启动窗口按 Ctrl+C；没有窗口时，确认控制台中没有“提交中/确认实例创建/等待绑定核对”的任务后，在任务管理器按 PID 结束该 node.exe（PID 可用 Get-NetTCPConnection -LocalPort ' + port + ' -State Listen 查询）。');
   process.exit(1);
 }
 let pid = null;

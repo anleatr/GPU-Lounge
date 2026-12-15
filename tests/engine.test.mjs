@@ -5,17 +5,62 @@ import { Engine } from '../src/engine.mjs';
 import { AppError } from '../src/errors.mjs';
 import { testConfig as normalizeConfig } from './fixtures/config.mjs';
 import { fixture, gate } from './helpers.mjs';
+import { taskIndicator } from '../desktop/task-indicator.mjs';
 import { blocksTask } from '../src/task-conflicts.mjs';
 
-test('合成测试新建只提交一次，验证完成后不重复租用',async t=>{
-  const f=fixture(t);await f.engine.tick();assert.equal(f.task.state,'verifying');assert.equal(f.submissions,1);
-  await f.due(40000);assert.equal(f.task.state,'completed');assert.equal(f.task.result.progress,'GPU 实例已运行');await f.due(100000);
-  assert.equal(f.submissions,1);assert.equal(f.store.data.notifications.filter(n=>n.event==='completed').length,1);
-});
-test('合成测试克隆在GPU已运行时仍等待数据盘，复制完成后才成功',async t=>{
-  const f=fixture(t,{mode:'clone'});await f.engine.tick();assert.equal(f.task.quote.copyDataDisk,true);assert.equal(f.task.quote.extraDiskGB,100);
-  await f.due(40000);assert.equal(f.task.result.running,true);assert.equal(f.task.state,'verifying');
-  await f.due(30000);assert.equal(f.task.state,'completed');assert.equal(f.submissions,1);
+// 模拟平台已经受理、但第一次读取实例列表还没有目标 ID。
+function delayInstanceId(f) {
+  const submit = f.adapter.submit.bind(f.adapter), reconcile = f.adapter.reconcile.bind(f.adapter);
+  let target;
+  f.adapter.submit = async (...args) => {
+    target = await submit(...args);
+    return { acceptedAt: target.acceptedAt, instanceId: null, evidence: 'accepted-navigation-only' };
+  };
+  f.adapter.reconcile = async task => ({
+    ...await reconcile({ ...task, operation: { ...task.operation, receipt: target } }),
+    receipt: target,
+  });
+}
+
+for (const mode of ['create', 'clone']) {
+  test(mode + '：确认创建后立即完成、熄灯，保留回执且不再查询开机或复制进度', async t => {
+    const f = fixture(t, { mode });
+    let reads = 0;
+    f.adapter.reconcile = async () => { reads++; throw Error('已确认目标实例，无需再查询'); };
+    assert.equal(taskIndicator([f.task]), 'searching');
+    await f.engine.tick();
+    assert.equal(f.task.state, 'completed');
+    assert.equal(f.task.result.id, f.task.operation.receipt.instanceId);
+    assert.equal(f.task.result.running, undefined);
+    assert.equal(f.task.result.copyComplete, undefined);
+    assert.equal(f.task.manualCompletion, undefined);
+    assert.equal(taskIndicator([f.task]), null);
+    assert.equal(f.engine.hasUpdateBlocker(), false);
+    assert.equal(blocksTask(f.task, f.task.config), false);
+    assert.equal(f.engine.claimedIds({id:'other'}).has(f.task.result.id), true);
+    if (mode === 'clone') {
+      assert.equal(f.task.quote.copyDataDisk, true);
+      assert.equal(f.task.quote.extraDiskGB, 100);
+      assert.match(f.store.data.notifications[0].message, /可能仍在复制/);
+    }
+    await f.due(31 * 60000);
+    assert.equal(reads, 0);
+    assert.equal(f.submissions, 1);
+    assert.deepEqual(f.store.data.notifications.map(n => n.event), ['completed']);
+  });
+}
+test('已受理但无实例 ID 时只等归属明确，确认时仍在复制也直接完成', async t => {
+  const f = fixture(t, { mode:'clone' });
+  delayInstanceId(f);
+  await f.engine.tick();
+  assert.equal(f.task.state, 'verifying');
+  assert.equal(f.task.operation.receipt.instanceId, null);
+  assert.equal(blocksTask(f.task, f.task.config), true);
+  await f.due(26000);
+  assert.equal(f.task.state, 'completed');
+  assert.equal(f.task.result.running, false);
+  assert.equal(f.task.result.progress, '数据盘复制中');
+  assert.equal(f.submissions, 1);
 });
 test('仅监测任务不调用提交',async t=>{
   const f=fixture(t,{action:'observe'});await f.engine.tick();assert.equal(f.task.state,'found');assert.equal(f.submissions,0);assert.equal(f.task.operation,null);
@@ -93,14 +138,14 @@ test('点击后断线进入对账，重启和重复tick都不会再次创建',as
   // 合成适配器没有回执时返回无法归属：转人工核对，仍不再次创建。
   f.advance(120000);await engine.tick();assert.equal(f.task.state,'reconciling');assert.equal(f.task.operation.stage,'click_started');assert.equal(clicks,1);
 });
-test('已知目标实例重启后只核对结果',async t=>{
+test('已完成任务重启后不会再次提交',async t=>{
   const f=fixture(t);await f.engine.tick();f.advance(50000);const engine=new Engine(f.store,{autodl:f.adapter},f.notifier,{clock:f.clock,random:()=>0});
   await engine.tick();assert.equal(f.task.state,'completed');assert.equal(f.submissions,1);
 });
 test('点击前失败可以退避重试，未保留虚假提交记录',async t=>{
   const f=fixture(t);const submit=f.adapter.submit.bind(f.adapter);let first=true;
   f.adapter.submit=async(...args)=>{if(first){first=false;throw new AppError('RESOURCE_GONE','合成库存变化',{retryable:true});}return submit(...args);};
-  await f.engine.tick();assert.equal(f.task.state,'watching');assert.equal(f.task.operation,null);await f.due(50000);assert.equal(f.task.state,'verifying');assert.equal(f.task.lastError,null);assert.equal(f.submissions,1);
+  await f.engine.tick();assert.equal(f.task.state,'watching');assert.equal(f.task.operation,null);await f.due(50000);assert.equal(f.task.state,'completed');assert.equal(f.task.lastError,null);assert.equal(f.submissions,1);
 });
 test('准备期间暂停阻止后续提交',async t=>{
   const f=fixture(t), entered=gate(), release=gate(), original=f.adapter.prepare.bind(f.adapter);
@@ -126,23 +171,48 @@ test('全局互斥不允许两个页面检查同时执行',async t=>{
   const run=f.engine.tick();await entered.promise;await f.engine.tick();assert.equal(calls,1);release.resolve();await run;
 });
 test('已受理实例结果暂时读取失败只重试查询，不重试付费',async t=>{
-  const f=fixture(t);await f.engine.tick();const reconcile=f.adapter.reconcile.bind(f.adapter);let first=true;
+  const f=fixture(t);delayInstanceId(f);await f.engine.tick();const reconcile=f.adapter.reconcile.bind(f.adapter);let first=true;
   f.adapter.reconcile=async(...args)=>{if(first){first=false;throw new AppError('NETWORK','合成状态读取超时',{retryable:true});}return reconcile(...args);};
   await f.due();assert.equal(f.task.state,'verifying');await f.due(50000);assert.equal(f.task.state,'completed');assert.equal(f.task.lastError,null);assert.equal(f.task.errors,0);assert.equal(f.submissions,1);
 });
 test('已受理但实例暂不可见时继续只读等待；超过30分钟需处理',async t=>{
-  const f=fixture(t);await f.engine.tick();f.adapter.reconcile=async()=>({pending:true,reason:'合成列表延迟'});
+  const f=fixture(t);delayInstanceId(f);await f.engine.tick();f.adapter.reconcile=async()=>({pending:true,reason:'合成列表延迟'});
   await f.due();assert.equal(f.task.state,'verifying');await f.due(31*60000);assert.equal(f.task.state,'attention');assert.equal(f.submissions,1);
 });
-test('克隆复制失败保留记录，不误报成功，也不重新克隆',async t=>{
-  const f=fixture(t,{mode:'clone',copyFailure:true});await f.engine.tick();await f.due(70000);
-  assert.equal(f.task.state,'attention');assert.equal(f.task.result.copyFailed,true);assert.equal(f.task.result.progress,'数据盘复制失败');assert.equal(f.submissions,1);
-  assert.equal(f.store.data.notifications.some(n=>n.event==='completed'),false);
+test('识别到目标的同时已明确报错，不误报成功也不追加轮询', async t => {
+  for (const flag of ['failed', 'copyFailed']) {
+    const f = fixture(t, {mode:'clone'});
+    const submit = f.adapter.submit;
+    f.adapter.submit = async (...args) => ({...await submit(...args), [flag]:true});
+    await f.engine.tick();
+    await f.due(70000);
+    assert.equal(f.task.state, 'attention');
+    assert.equal(f.task.result[flag], true);
+    assert.equal(taskIndicator([f.task]), 'attention');
+    assert.equal(f.submissions, 1);
+    assert.equal(f.store.data.notifications.some(n=>n.event==='completed'), false);
+  }
 });
-test('缺少复制证据时需要明确人工确认数据盘，确认后仍检查GPU',async t=>{
-  const f=fixture(t,{mode:'clone'});await f.engine.tick();f.adapter.reconcile=async()=>({instance:{id:f.task.operation.receipt.instanceId,running:true,gpuVerified:true}});
-  await f.due();assert.equal(f.task.state,'verifying');assert.throws(()=>f.engine.control(f.task,'verify-data',{confirmed:false}),/明确核验/);
-  f.engine.control(f.task,'verify-data',{confirmed:true});await f.engine.tick();assert.equal(f.task.state,'completed');
+test('重启接续旧版复制等待任务，无需人工确认，也不重新激活已暂停任务', async t => {
+  for (const state of ['verifying','attention','paused']) {
+    const f = fixture(t, {mode:'clone'});
+    const receipt = { instanceId:'synthetic-target', acceptedAt:f.clock() };
+    f.store.patch(f.task, {state, operation:{stage:'accepted',receipt}, result:{id:receipt.instanceId,gpuVerified:true,copyComplete:false}});
+    const engine = new Engine(f.store,{autodl:f.adapter},f.notifier,{clock:f.clock});
+    assert.equal(f.task.state, state==='paused'?'paused':'completed');
+    if (state==='paused') engine.control(f.task,'resume');
+    assert.equal(f.task.state,'completed');
+    assert.equal(f.submissions,0);
+  }
+});
+test('恢复时旧实例记录与回执冲突，等待核对并保留原回执', t => {
+  const f = fixture(t);
+  const receipt = { instanceId:'synthetic-target', acceptedAt:f.clock() };
+  f.store.patch(f.task, {state:'verifying', operation:{stage:'accepted',receipt}, result:{id:'different-target',gpuVerified:true}});
+  new Engine(f.store,{autodl:f.adapter},f.notifier,{clock:f.clock});
+  assert.equal(f.task.state,'verifying');
+  assert.deepEqual(f.task.operation.receipt,receipt);
+  assert.equal(f.submissions,0);
 });
 test('绑定校验期间取消，不重新激活本地任务',async t=>{
   const f=fixture(t);f.store.patch(f.task,{state:'reconciling',operation:{stage:'click_started',at:f.clock()}});
@@ -151,12 +221,12 @@ test('绑定校验期间取消，不重新激活本地任务',async t=>{
 });
 test('仅克隆系统盘不继承源扩容，不等待数据盘复制，并明确通知未复制',async t=>{
  const f=fixture(t,{mode:'clone',copyDataDisk:false,extraDiskGB:10,copyFailure:true});await f.engine.tick();assert.equal(f.task.quote.copyDataDisk,false);assert.equal(f.task.quote.extraDiskGB,10);
- assert.throws(()=>f.engine.control(f.task,'verify-data',{confirmed:true}),/仅可/);await f.due(40000);assert.equal(f.task.state,'completed');assert.equal(f.submissions,1);assert.match(f.store.data.notifications.find(n=>n.event==='completed').message,/未复制数据盘/);
+ await f.due(40000);assert.equal(f.task.state,'completed');assert.equal(f.submissions,1);assert.match(f.store.data.notifications.find(n=>n.event==='completed').message,/未复制数据盘/);
 });
 test('真实任务余额保护贯穿实际报价、最后刷新及mark；余额不足不进入点击',async t=>{
  const f=fixture(t,{balanceGuard:true});f.task.config.provider='autodl';f.engine.adapters.autodl=f.adapter;const events=[];
  f.engine.wallet={check:async(_c,q,{force})=>{events.push(force?'refresh':'check');assert.equal(q.hourly,1.98);return{requiredMilli:1980};},confirm:()=>events.push('confirm')};
- f.adapter.submit=async(task,q,mark,beforeClick)=>{await beforeClick(q);mark();events.push('click');return{instanceId:'synthetic-target',acceptedAt:f.clock()};};await f.engine.tick();assert.deepEqual(events,['check','check','confirm','click']);assert.equal(f.task.state,'verifying');
+ f.adapter.submit=async(task,q,mark,beforeClick)=>{await beforeClick(q);mark();events.push('click');return{instanceId:'synthetic-target',acceptedAt:f.clock()};};await f.engine.tick();assert.deepEqual(events,['check','check','confirm','click']);assert.equal(f.task.state,'completed');
 });
 test('发现候选后余额与表单准备并行刷新；点击前只接受15秒内的余额结果',async t=>{
  const f=fixture(t,{balanceGuard:true});const events=[];
@@ -240,7 +310,7 @@ test('准备阶段候选被抢走：不计错误、不退避，记录竞争失�
  f.adapter.prepare=async(...args)=>{if(first){first=false;throw new AppError('RESOURCE_GONE','合成候选已被占用',{race:true});}return prepare(...args);};
  await f.engine.tick();assert.equal(f.task.state,'watching');assert.equal(f.task.errors,0);assert.equal(f.task.raceLosses,1);assert.equal(f.task.lastError,null);
  assert.equal(f.task.nextCheckAt-f.clock(),20000);assert.ok(f.task.logs.some(l=>l.level==='warn'&&/合成候选已被占用/.test(l.message)));
- await f.due(20000);assert.equal(f.task.state,'verifying');assert.equal(f.submissions,1);
+ await f.due(20000);assert.equal(f.task.state,'completed');assert.equal(f.submissions,1);
 });
 test('点击后平台明确拒绝且确认未创建：清除提交记录、保留拒绝证据；这台主机暂时不选，下一轮改选其他主机',async t=>{
  const f=fixture(t),submit=f.adapter.submit;let attempts=0;f.adapter.alternate=true;
@@ -249,7 +319,7 @@ test('点击后平台明确拒绝且确认未创建：清除提交记录、保�
  assert.equal(f.task.state,'watching');assert.equal(f.task.operation,null);assert.equal(f.task.submitRejections.length,1);assert.equal(f.task.raceLosses,1);
  assert.equal(f.task.hostCooldowns[0].hostId,'synthetic-target-host');assert.ok(f.task.logs.some(l=>/合成922机约 2 分钟内不再选择/.test(l.message)));
  assert.equal(f.store.data.notifications.some(n=>n.event==='ambiguous'),false);
- await f.due(20000);assert.equal(f.task.state,'verifying');assert.equal(attempts,2);assert.equal(f.task.operation.stage,'accepted');
+ await f.due(20000);assert.equal(f.task.state,'completed');assert.equal(attempts,2);assert.equal(f.task.operation.stage,'accepted');
  assert.equal(f.task.operation.quote.host.id,'synthetic-other-host');
 });
 test('“当前主机存储库存已满”：列表上仍有空闲 GPU，但这台主机 30 分钟内不选；没有其他主机时继续监测，到时再试',async t=>{
@@ -260,7 +330,7 @@ test('“当前主机存储库存已满”：列表上仍有空闲 GPU，但这�
  for(let i=0;i<5;i++){await f.due(20000);assert.equal(f.task.state,'watching');assert.equal(attempts,1);}
  assert.match(f.task.lastScan.summary,/暂不选择最近被平台拒绝的主机：合成922机（约 2\d 分钟后再试，原因：当前主机存储库存已满/);
  assert.equal(f.task.lastScan.candidate,null);
- f.advance(30*60000);await f.engine.tick();assert.equal(attempts,2);assert.equal(f.task.state,'verifying');
+ f.advance(30*60000);await f.engine.tick();assert.equal(attempts,2);assert.equal(f.task.state,'completed');
 });
 test('平台因账户原因拒绝：清除提交记录但转人工处理，不反复点击',async t=>{
  const f=fixture(t);f.adapter.submit=async(task,q,mark)=>{mark();throw new AppError('SUBMIT_REJECTED','合成平台拒绝：账户余额不足',{notCreated:true});};
@@ -302,9 +372,9 @@ test('重新核对只用于未绑定实例的提交；等待核对中的任务�
  const busy=fixture(t);busy.store.patch(busy.task,{state:'cancelled',operation:{stage:'click_started',at:busy.clock()-3*60000}});busy.engine.busy=true;
  try{await assert.rejects(()=>busy.engine.recheck(busy.task),e=>e.code==='BUSY');}finally{busy.engine.busy=false;}
 });
-test('已停止且有提交记录的任务可以绑定已创建的实例，恢复核对该实例',async t=>{
+test('已停止且有提交记录的任务绑定已创建的实例后立即完成',async t=>{
  const f=fixture(t);f.store.patch(f.task,{state:'cancelled',operation:{stage:'click_started',at:f.clock()}});
- await f.engine.attach(f.task,'synthetic-isolated-target');assert.equal(f.task.state,'verifying');assert.equal(f.task.operation.receipt.instanceId,'synthetic-isolated-target');
+ await f.engine.attach(f.task,'synthetic-isolated-target');assert.equal(f.task.state,'completed');assert.equal(f.task.operation.receipt.instanceId,'synthetic-isolated-target');
 });
 // 点击结果不明后的自动核对：不需要用户手动点“重新核对实例列表”。适配器的核对结果由测试替身给出。
 const unclearOnce=f=>{const submit=f.adapter.submit;let attempts=0;
@@ -315,7 +385,7 @@ test('点击结果不明：约2分钟后自动核对，确认未创建就清除�
  await f.engine.tick();assert.equal(f.task.state,'verifying');assert.equal(f.task.nextCheckAt,f.task.operation.at+120000);
  await f.due(120000);assert.equal(f.task.state,'watching');assert.equal(f.task.operation,null);assert.equal(f.task.unclearStreak,1);assert.equal(f.task.nextCheckAt,f.clock());
  assert.ok(f.task.logs.some(l=>/两次都没有新实例；已清除提交记录，继续监测；合成922机约 2 分钟内不再选择/.test(l.message)));assert.equal(f.store.data.notifications.some(n=>n.event==='ambiguous'),false);
- await f.engine.tick();assert.equal(attempts(),2);assert.equal(f.task.state,'verifying');assert.equal(f.task.operation.stage,'accepted');assert.equal(f.task.unclearStreak,0);
+ await f.engine.tick();assert.equal(attempts(),2);assert.equal(f.task.state,'completed');assert.equal(f.task.operation.stage,'accepted');assert.equal(f.task.unclearStreak,0);
  assert.equal(f.task.operation.quote.host.id,'synthetic-other-host');
 });
 test('连续两次点击结果都不明（都确认未创建）：清除记录、提醒一次，但不停止；那台主机暂时不选，到时再试',async t=>{
@@ -373,7 +443,7 @@ test('仅监测任务和关闭余额保护的任务不做余额预检',async t=>
  const off=fixture(t,{balanceGuard:false});const w2=lowWallet(off,0);await off.engine.tick();assert.equal(w2.calls.length,0);assert.equal(off.submissions,1);
 });
 test('对账返回可能多租的实例时提醒一次；另一个同型号任务的提交还没绑定实例时，本任务不提交',async t=>{
-  const f=fixture(t,{mode:'clone'});await f.engine.tick();assert.equal(f.task.state,'verifying');
+  const f=fixture(t,{mode:'clone'});delayInstanceId(f);await f.engine.tick();assert.equal(f.task.state,'verifying');
   const reconcile=f.adapter.reconcile.bind(f.adapter);f.adapter.reconcile=async task=>({...(await reconcile(task)),lateIds:['synthetic-late01']});
   await f.due(40000);await f.due(30000);assert.equal(f.task.state,'completed');
   assert.equal(f.store.data.notifications.filter(n=>n.event==='possible-duplicate').length,1);assert.deepEqual(f.task.duplicateSuspectIds,['synthetic-late01']);
@@ -402,6 +472,7 @@ const alternativeResources = [
 for (const mode of ['create', 'clone']) {
   test(mode + '：第一项库存不足时按第二项提交，并用实际提交规格核对', async t => {
     const f = fixture(t, { mode, candidates: alternativeResources });
+    delayInstanceId(f);
     const probe = f.adapter.probe.bind(f.adapter), seen = [];
     f.adapter.probe = async task => {
       seen.push(task.config.gpuModel);

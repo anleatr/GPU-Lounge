@@ -14,6 +14,7 @@ import { blocksTask, sameTaskResource, canReplaceTask, conflictError } from './t
 import { previewPricing, pricingKey, QUOTE_MAX_AGE } from './pricing.mjs';
 import { normalizeImagePrefix } from './images.mjs';
 import { readDailyBills } from './adapters/daily-bills.mjs';
+import { scheduleDailyBills } from './daily-bill-sync.mjs';
 import { Wallet, minimumBudget, availableMilli } from './wallet.mjs';
 import { validateCloneSource, publicInstance, normalizeInstanceSshCommand } from './instances.mjs';
 import { AppError, redact, messageOf, fail } from './errors.mjs';
@@ -42,7 +43,7 @@ export function describeRunningBackend(info, { pid, port }) {
   if (info.kind === 'current') return head + '\n它运行的就是当前代码，直接在浏览器打开 http://127.0.0.1:' + port + ' 即可。要停止它，运行 npm.cmd run stop。';
   if (info.kind === 'outdated') return head + '\n它仍在运行启动时的代码，磁盘上的程序已更新。' + busy + '正常重启时，后台会等当前页面操作结束、保存状态并关闭专用浏览器，云端实例不受影响。';
   if (info.kind === 'legacy') return head + '\n它是不支持正常停止的旧版本，新功能和1秒检查间隔都没有生效。' + busy
-    + '\n请先在网页中暂停任务，确认没有“提交中/验证实例与数据/等待绑定核对”的任务；再在任务管理器“详细信息”中结束 PID ' + pid + ' 的 node.exe，关闭专用浏览器窗口，然后重新双击“启动监测台.cmd”。';
+    + '\n请先在网页中暂停任务，确认没有“提交中/确认实例创建/等待绑定核对”的任务；再在任务管理器“详细信息”中结束 PID ' + pid + ' 的 node.exe，关闭专用浏览器窗口，然后重新双击“启动监测台.cmd”。';
   return head + '\n但端口没有正常响应，后台可能正在启动或停止。请稍等几秒再试；若一直如此，在任务管理器中核对 PID ' + pid + ' 是否为本项目的 node.exe。';
 }
 // 运行锁是否已释放：文件不在、已换成别的进程，或记录的进程已不存在（异常退出留下的锁，启动时按同样规则接管）。
@@ -130,10 +131,36 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
   const notifier = new Notifier(store), engine = new Engine(store,adapters,notifier,{wallet});
   let pricePreview = null;
   let instanceSync = { instances: [], checkedAt: null, error: null };
+  let billSync = null;
+  function billOwner() {
+    const session = adapters.autodl.sessionStatus?.();
+    return session?.state === 'ready' && session.browserOpen ? session.accountName : null;
+  }
   function activeDailyBills() {
-    const session = adapters.autodl.sessionStatus?.(), cached = store.data.dailyBills;
-    return session?.state === 'ready' && session.browserOpen && session.accountName && cached?.owner === session.accountName
-      ? cached : null;
+    const owner = billOwner(), snapshot = store.data.dailyBills;
+    return owner && snapshot?.owner === owner ? snapshot : null;
+  }
+  function syncDailyBills() {
+    requireSession();
+    const owner = billOwner();
+    if (!owner) fail('DAILY_BILLS', '请先检查 AutoDL 登录状态和账户名。', { status: 409 });
+    if (billSync?.owner === owner) return billSync.promise;
+    if (billSync) fail('BUSY', '正在同步账单，请稍后重试', { status: 409 });
+    const checkOwner = () => {
+      if (billOwner() !== owner) fail('DAILY_BILLS', '账户已切换，请重新同步', { status: 409 });
+    };
+    const promise = browserWork(async () => {
+      checkOwner();
+      const result = await readDailyBills(adapters.autodl.context, owner);
+      checkOwner();
+      const snapshot = { ...result, owner, checkedAt: Date.now() };
+      const previous = store.data.dailyBills;
+      store.data.dailyBills = snapshot;
+      try { store.save(); } catch (error) { store.data.dailyBills = previous; throw error; }
+      return snapshot;
+    }, { waitMs: engine.workingTask ? imageBusyWaitMs : 0 }).finally(() => { billSync = null; });
+    billSync = { owner, promise };
+    return promise;
   }
   function requireSession() {
     const session = adapters.autodl.sessionStatus?.();
@@ -211,7 +238,8 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           browser:{status:adapters.autodl.lastStatus || '会话不可用',busy:engine.busy,workingTaskId:engine.workingTask?.id ?? null,
             session:adapters.autodl.sessionStatus?.() || {state:'unavailable',label:'会话不可用',message:'请打开专用浏览器并核验登录',checkedAt:null,browserOpen:false}},
           autodlInstances: adapters.autodl.sessionStatus?.()?.state === 'ready' ? instanceSync : {instances:[],checkedAt:null,error:null},
-          dailyBills: activeDailyBills(), wallet:wallet.publicState(),credentialStorage:store.secretStorage.publicState(),regions:REGIONS,gpuCatalog:normalizeGpuCatalog(store.data.gpuCatalog),server:serverState(),now:Date.now()});
+          dailyBills: activeDailyBills(), dailyBillsSyncing: !!billSync && billSync.owner === billOwner(),
+          wallet:wallet.publicState(),credentialStorage:store.secretStorage.publicState(),regions:REGIONS,gpuCatalog:normalizeGpuCatalog(store.data.gpuCatalog),server:serverState(),now:Date.now()});
         if(req.method !== 'POST') fail('METHOD','不支持的请求方法',{status:405});
         if(!(req.headers['content-type'] || '').startsWith('application/json')) fail('CONTENT_TYPE','控制请求需使用 JSON',{status:415});
         const data = await body(req);
@@ -281,21 +309,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           });
           return json(res,200,result);
         }
-        if (url.pathname === '/api/autodl/daily-bills') {
-          const bills = await browserWork(async () => {
-            requireSession();
-            const adapter = adapters.autodl, owner = adapter.sessionStatus().accountName;
-            const result = await readDailyBills(adapter.context, owner);
-            requireSession();
-            if (adapter.sessionStatus().accountName !== owner) fail('DAILY_BILLS','账户已切换，请重新同步');
-            const snapshot = { ...result, owner, checkedAt: Date.now() };
-            const previous = store.data.dailyBills;
-            store.data.dailyBills = snapshot;
-            try { store.save(); } catch (error) { store.data.dailyBills = previous; throw error; }
-            return snapshot;
-          }, { waitMs: engine.workingTask ? imageBusyWaitMs : 0 });
-          return json(res,200,bills);
-        }
+        if (url.pathname === '/api/autodl/daily-bills') return json(res,200,await syncDailyBills());
         if(url.pathname === '/api/autodl/instances') {
           await browserWork(()=>readInstances(),{waitMs:engine.workingTask ? imageBusyWaitMs : 0});
           return json(res,200,instanceSync);
@@ -389,7 +403,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
             return json(res,200,await adapters.autodl[method]());
           } finally {engine.busy=false;}
         }
-        const matched = url.pathname.match(/^\/api\/tasks\/([\w-]+)\/(pause|resume|cancel|attach|verify-data|recheck|complete|delete)$/);
+        const matched = url.pathname.match(/^\/api\/tasks\/([\w-]+)\/(pause|resume|cancel|attach|recheck|complete|delete)$/);
         if(matched) {
           const task=store.get(matched[1]);
           if (task.deletedAt && matched[2] !== 'delete') fail('NOT_FOUND','任务已删除',{status:404});
@@ -437,7 +451,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       if(!asset) fail('NOT_FOUND','页面不存在',{status:404});
       const contentType=asset.endsWith('.css')?'text/css':asset.endsWith('.js')?'text/javascript':asset.endsWith('.svg')?'image/svg+xml':'text/html';
       let content=fs.readFileSync(path.join(ROOT,'public',asset),'utf8');
-      if(asset==='index.html') content=content.replace('__LOCAL_TOKEN__',token).replace('__THEME__',currentTheme());
+      if(asset==='index.html') content=content.replace('__LOCAL_TOKEN__',token).replace('__THEME__',currentTheme()).replace('__VERSION__',VERSION);
       res.writeHead(200,{'Content-Type':`${contentType}; charset=utf-8`,'Cache-Control':'no-store'});res.end(content);
     } catch(error) {
       const conflict = error.code === 'DUPLICATE' && error.conflict ? {
@@ -448,8 +462,14 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       if (writing) modifying--;
     }
   });
-  if(startEngine) engine.start();
-  let closing;
+  let closing, stopBillSync;
+  if (startEngine) {
+    engine.start();
+    stopBillSync = scheduleDailyBills({
+      account: billOwner, cached: () => store.data.dailyBills, sync: syncDailyBills,
+      busy: () => installing || modifying > 0 || engine.busy || engine.stopping || engine.waitingBrowserRequests > 0,
+    });
+  }
   function reserveUpdate() {
     if (!desktopSession || closing || installing || modifying || engine.hasUpdateBlocker()) return null;
     installing = true;
@@ -457,6 +477,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
   }
   return {server,store,engine,adapters,wallet,token,reserveUpdate,close(afterClose){
     if (!closing) closing = (async () => {
+      stopBillSync?.();
       wallet.close();
       const closed = new Promise(resolve => server.close(resolve));
       try {

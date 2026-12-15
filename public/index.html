@@ -15,7 +15,12 @@
     <button class="nav-item" data-view="dashboard"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>资源监测</button>
     <button class="nav-item" data-view="queue"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"/></svg></span>任务队列</button>
     <button class="nav-item" data-view="settings"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.7 2.3-2 .9L4.5 6l-2 3.5L4 11.2v2L2.5 15l2 3.5 2.3-.2 2 .9.7 2.3h5l.7-2.3 2-.9 2.3.2 2-3.5-1.5-1.8v-2l1.5-1.7-2-3.5-2.3.2-2-.9-.7-2.3h-5Z"/><circle cx="12" cy="12" r="3"/></svg></span>设置</button>
-    <div class="sidebar-bottom"><span class="online-dot"></span>本地服务<span id="connection">连接中</span></div>
+    <div class="sidebar-bottom" title="本地服务连接中">
+      <span class="online-dot" aria-hidden="true"></span>
+      <span class="service-name">本地服务</span>
+      <span id="connection" role="status">连接中</span>
+      <span id="app-version">v__VERSION__</span>
+    </div>
   </aside>
   <main>
     <header class="topbar">
@@ -165,7 +170,9 @@
     </section>
     <section id="queue" class="view hidden">
       <div class="metrics"><article><span>进行中</span><strong id="metric-active">0</strong></article><article><span>已完成</span><strong id="metric-done">0</strong></article><article><span>待处理</span><strong id="metric-attention">0</strong></article></div>
-          <section class="panel queue-panel" id="queue-panel"><div class="panel-heading"><div><h2>全部任务 <span id="task-count" class="count">0</span></h2><p id="queue-summary"></p></div><div class="queue-tools"><button id="toggle-queue" type="button" class="text-button" aria-controls="tasks" aria-expanded="true">收起</button></div></div><div id="tasks" class="tasks"></div></section>
+          <section class="panel queue-panel" id="queue-panel"><div class="panel-heading"><div><h2>全部任务 <span id="task-count" class="count">0</span></h2><p id="queue-summary"></p></div><div class="queue-tools"><button id="toggle-queue" type="button" class="text-button" aria-controls="tasks" aria-expanded="true">收起</button></div></div><div id="tasks" class="tasks"></div>
+            <button type="button" id="toggle-history" class="text-button" aria-controls="tasks" aria-expanded="false" hidden></button>
+          </section>
 
     </section>
     <section id="settings" class="view hidden">

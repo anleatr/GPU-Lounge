@@ -7,8 +7,9 @@ export function taskIndicator(tasks, now = Date.now()) {
     if (task.state === 'queued' && task.config.scheduledStartAt > now) continue;
     const needsAttention = task.state === 'attention' || task.state === 'reconciling';
     if (!needsAttention && !SEARCHING.has(task.state)) continue;
+    if (needsAttention) return 'attention';
     if (task.operation?.allocatedAt || (task.result?.gpuVerified && !task.result.failed)) return 'allocated';
-    return needsAttention ? 'attention' : 'searching';
+    return 'searching';
   }
   return null;
 }

@@ -205,7 +205,8 @@ try {
   assert.equal(next.operation,null);assert.equal(next.state,'cancelled');assert.ok(next.logs.some(l=>/重新核对/.test(l.message)));
   await page.locator('#close-dialog').click();await page.locator('[data-view=dashboard]').click();await page.locator('#submit-task').click();
   await page.waitForFunction(()=>document.querySelector('#task-count').textContent==='3');assert.equal(app.store.tasks().length,3);assert.equal(app.store.tasks()[0].operation,null);
-  // 任务队列：队列位于独立页面，任务多时在队列内部滚动；可以收起，刷新页面后保持。
+  assert.equal(await page.locator('#toggle-history').isHidden(),true);
+  // 收起整个队列后刷新仍保持收起，重新打开时只显示最近的任务。
   await page.setViewportSize({width:1440,height:1080});
   for(let i=0;i<10;i++){const extra=app.store.create(normalizeConfig(configInput({name:'合成队列任务 '+(i+1)})));app.store.patch(extra,{state:'cancelled',lastScan:{at:Date.now(),count:10,summary:'合成扫描摘要：北京B区（1 页，已到末页），用于验证队列滚动'}});}
   await page.waitForFunction(()=>document.querySelector('#task-count').textContent==='13');
@@ -218,6 +219,9 @@ try {
   await page.reload();await page.locator('[data-view=queue]').click();await page.waitForFunction(()=>document.querySelector('#task-count').textContent==='13');
   assert.equal(await page.locator('#tasks').isHidden(),true);assert.equal(await page.locator('#toggle-queue').textContent(),'展开');
   await page.locator('#toggle-queue').click();assert.equal(await page.locator('#tasks').isVisible(),true);
+  assert.equal(await page.locator('#tasks .task-card').count(),5);
+  assert.equal(await page.locator('#toggle-history').isVisible(),true);
+  assert.match(await page.locator('#toggle-history').innerText(),/8/);
   // 详情日志：往下翻看旧日志时，每2秒的刷新和新增日志都不会把它弹回最上面。
   const logged=app.store.tasks()[0];app.store.patch(logged,{logs:Array.from({length:60},(_,i)=>({at:Date.now()-(60-i)*1000,level:'info',message:'合成日志第 '+(i+1)+' 条：用于验证滚动位置在刷新后保持不变'}))});
   await page.waitForTimeout(2300);await page.locator('[data-detail="'+logged.id+'"]').click();await page.locator('#task-dialog').waitFor({state:'visible'});

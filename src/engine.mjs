@@ -60,16 +60,25 @@ export class Engine {
         this.store.patch(t, { state: 'watching', nextCheckAt: this.clock(), lastError: null, errors: 0, retryStreak: 0 });
         this.store.log(t, 'info', '已恢复因 GPU 型号暂时缺失而停住的检查');
       }
+      const known = t.operation?.receipt?.instanceId;
+      // 老版本可能已经确认实例，仍在等开机、复制或超时。保留用户主动暂停、取消的状态。
+      const copyWait = t.state === 'attention' && t.result?.id === known &&
+        t.result?.gpuVerified && !t.result.failed && !t.result.copyFailed;
+      if (known && (!t.result || t.result.id === known) && (ACTIVE.has(t.state) || copyWait)) {
+        this.finishCreation(t, t.result);
+        continue;
+      }
       if (!ACTIVE.has(t.state)) continue;
       if (t.operation) {
-        const known = !!t.operation.receipt?.instanceId, unclear = !known && t.operation.stage === 'click_started';
-        // 点击结果不明的提交：保留记录，到点击约2分钟后自动读取实例列表核对，不需要先手动处理。
-        this.store.patch(t, { state: known || unclear ? 'verifying' : 'reconciling', nextCheckAt: unclear ? clickTime(t.operation) + RECHECK_MIN_AGE : this.clock() });
-        this.store.log(t, 'warn', known
-          ? '服务重启：仅继续验证已绑定目标实例，不会重新创建'
+        const unclear = t.operation.stage === 'click_started';
+        const accepted = t.operation.stage === 'accepted' && t.operation.receipt?.acceptedAt;
+        this.store.patch(t, { state: accepted || unclear ? 'verifying' : 'reconciling',
+          nextCheckAt: unclear ? clickTime(t.operation) + RECHECK_MIN_AGE : this.clock() });
+        this.store.log(t, 'warn', accepted
+          ? '服务重启：仅确认已受理请求的目标实例，不会重新创建'
           : unclear ? '服务重启：保留点击结果不明的提交记录，将在点击约2分钟后自动核对实例列表，绝不重复创建'
           : '服务重启：保留提交记录，需先核对目标实例，绝不重复创建');
-        if (!known && !unclear) this.alert(t, 'restart-reconcile', '服务重启，检测到先前的提交记录，请核对或绑定目标实例');
+        if (!accepted && !unclear) this.alert(t, 'restart-reconcile', '服务重启，检测到先前的提交记录，请核对或绑定目标实例');
       } else if (t.state !== 'queued' || t.config.scheduledStartAt == null) {
         // 定时任务首次检查前沿用已保存的 nextCheckAt，重启不会提前启动或重算监测时长。
         this.store.patch(t, { state: 'watching', nextCheckAt: this.clock() });
@@ -245,8 +254,11 @@ export class Engine {
       this.store.patch(t, { operation: { ...t.operation, stage: 'accepted', receipt }, state: stopped(t) ? t.state : 'verifying', unclearStreak: 0 });
       if (receipt.allocatedAt) this.recordAllocation(t, receipt.allocatedAt);
       this.notePossibleDuplicates(t, receipt?.lateIds);
-      this.alert(t, 'submitted', `创建请求已提交${receipt.instanceId ? `，目标实例 ${receipt.instanceId}` : ''}；正在验证 GPU 运行${config.mode === 'clone' && config.copyDataDisk !== false ? '及数据盘复制。请勿在复制完成前写入目标数据盘' : config.mode === 'clone' ? '；本次未复制数据盘' : ''}`);
-      this.store.log(t, 'info', `提交已返回（本轮开始到点击 ${((clickedAt - roundStart) / 1000).toFixed(1)} 秒），正在核对目标实例与数据盘进度`);
+      if (stopped(t)) return;
+      if (receipt.instanceId) return this.finishCreation(t);
+      const progress = '创建请求已受理，等待确认目标实例';
+      this.store.patch(t, { lastProgress: progress });
+      this.store.log(t, 'info', progress + '，不会再次提交');
       this.schedule(t);
     } catch (error) {
       if (t.operation?.stage === 'intent') this.store.patch(t, { operation: null });
@@ -347,6 +359,23 @@ export class Engine {
         + ' 秒，点击到确认分配 ' + seconds(at - clickedAt) + ' 秒，合计 ' + seconds(at - detectedAt) + ' 秒');
     }
   }
+  // 实例归属已由适配器确认。这里结束的是创建任务，不代表开机或数据复制已完成。
+  finishCreation(t, instance) {
+    const receipt = t.operation.receipt;
+    if (!receipt?.instanceId || (instance && instance.id !== receipt.instanceId))
+      throw new AppError('VERIFY', '无法确认目标实例 ID，请核对提交记录');
+    const result = instance ?? { id: receipt.instanceId, failed: !!receipt.failed, copyFailed: !!receipt.copyFailed };
+    const { state, reason } = assessInstance(result, t.config.mode, t.config.copyDataDisk !== false);
+    const completed = state === 'completed';
+    this.store.patch(t, { state, result, lastProgress: reason, lastError: completed ? null : reason,
+      errors: 0, nextCheckAt: null, balanceLow: null });
+    this.store.log(t, completed ? 'info' : 'warn', reason + ' · ' + result.id);
+    if (completed) {
+      const note = t.config.mode === 'clone' && t.config.copyDataDisk !== false
+        ? '。数据盘可能仍在复制，请在 AutoDL 确认后再写入' : '';
+      this.alert(t, 'completed', reason + '。实例 ID：' + result.id + note + '。费用按平台规则计算');
+    } else this.alert(t, 'copy-or-start-failure', reason);
+  }
   async checkResult(t, adapter) {
     const status = await adapter.reconcile(t.operation.resource ? withResource(t, submittedResource(t)) : t);
     if (stopped(t)) return;
@@ -381,26 +410,10 @@ export class Engine {
       this.alert(t, 'ambiguous', status.reason); return;
     }
     if (status.receipt) this.store.patch(t, { operation: { ...t.operation, receipt: status.receipt, stage: 'accepted' }, unclearStreak: 0 });
-    const instance = status.instance;
-    if (!instance) throw new AppError('VERIFY', '没有得到可核对的目标实例');
-    if (instance.gpuVerified && !instance.failed) this.recordAllocation(t, this.clock());
-    if (t.manualDataVerifiedAt) instance.copyComplete = true;
-    const assessed = assessInstance(instance, t.config.mode, t.config.copyDataDisk !== false);
-    this.store.patch(t, { state: assessed.state, result: instance });
-    if (t.lastProgress !== (instance.progress || assessed.reason)) {
-      this.store.log(t, 'info', instance.progress || assessed.reason);
-      this.store.patch(t, { lastProgress: instance.progress || assessed.reason });
-    }
-    if (assessed.state === 'completed') {
-      this.store.log(t, 'info', assessed.reason);
-      this.alert(t, 'completed', `${assessed.reason}。实例 ID：${instance.id}。请及时使用，GPU 运行和扩容磁盘按平台规则计费`);
-    } else if (assessed.state === 'attention') this.alert(t, 'copy-or-start-failure', assessed.reason);
-    else if (this.clock() - verifySince(t) > VERIFY_TIMEOUT) {
-      this.store.patch(t, { state: 'attention' });
-      this.alert(t, 'verify-timeout', '实例已提交，但30分钟内未确认 GPU 运行及数据复制完成；请检查目标实例。任务不会重复创建');
-    } else this.schedule(t);
+    if (status.instance?.gpuVerified && !status.instance.failed) this.recordAllocation(t, this.clock());
+    this.finishCreation(t, status.instance);
   }
-  control(t, action, value = {}) {
+  control(t, action) {
     if(t.config.provider!=='autodl') fail('PROVIDER_REMOVED','旧版演练任务已停用，无法继续执行',{status:410});
     if (action === 'pause') {
       if (!ACTIVE.has(t.state)) fail('STATE', '当前状态不能暂停');
@@ -408,6 +421,9 @@ export class Engine {
     } else if (action === 'resume') {
       if (!['paused','attention','found','expired','reconciling'].includes(t.state)) fail('STATE', '当前状态不能恢复');
       if (t.operation && !t.operation.receipt) fail('RECONCILE', '请先核对并绑定目标实例，提交记录仍被保留');
+      if (t.operation?.receipt?.instanceId && (!t.result || t.result.id === t.operation.receipt.instanceId) && !t.result?.failed && !t.result?.copyFailed) {
+        return this.finishCreation(t, t.result);
+      }
       // 拒绝证据（30 分钟内的延迟创建保护）不随恢复清除；只把用户已核对过的那几台延迟实例记为已知。
       // 已提交的任务恢复后重新等待 30 分钟，不会刚恢复就再次超时。
       const now = this.clock();
@@ -421,10 +437,6 @@ export class Engine {
     } else if (action === 'cancel') {
       if (['completed','cancelled'].includes(t.state)) fail('STATE', '任务已经结束');
       this.store.patch(t, { state: 'cancelled' }); this.store.log(t, 'warn', '本地任务已停止；云端实例和磁盘会保留，已发生的费用需到 AutoDL 管理');
-    } else if (action === 'verify-data') {
-      if (!t.operation?.receipt || (t.config.mode !== 'clone' || t.config.copyDataDisk === false) || !['attention','verifying','paused'].includes(t.state) || value.confirmed !== true) fail('STATE', '仅可在绑定目标实例后，明确核验数据盘再确认');
-      this.store.patch(t, { manualDataVerifiedAt: this.clock(), state: 'verifying', nextCheckAt: this.clock() });
-      this.store.log(t, 'warn', '用户已人工确认目标实例的数据盘文件完整；继续核对 GPU 运行状态');
     } else fail('ACTION', '不支持的任务操作');
   }
   async attach(t, id) {
@@ -436,9 +448,9 @@ export class Engine {
     this.busy = true; this.workingTask = t;
     try {
       const receipt = await this.adapters[t.config.provider].attach(t.operation.resource ? withResource(t, submittedResource(t)) : t, String(id || '').trim());
-      // 绑定过程中被停止的任务保持停止；绑定前已停止的任务由用户主动绑定，恢复核对此实例。
+      // 绑定期间的取消操作优先，已主动绑定的实例无需再次查询。
       this.store.patch(t, { operation: { ...t.operation, stage: 'accepted', receipt }, state: t.state === 'cancelled' && !wasCancelled ? 'cancelled' : 'verifying', nextCheckAt: this.clock() });
-      this.store.log(t, 'info', '已绑定经过型号与地区校验的目标实例，后续只检查此实例');
+      if (t.state !== 'cancelled') this.finishCreation(t);
     } finally { this.workingTask = null; this.busy = false; }
   }
   // 点击结果不明的提交：用户确认后重新读取完整实例列表。只有没有任何提交前基线之外的实例时才清除提交记录。

@@ -7,7 +7,7 @@
   const sync = card.querySelector('#sync-bills');
   const dayMs = 86400000;
   const currency = new Intl.NumberFormat('zh-CN', {style:'currency', currency:'CNY', maximumFractionDigits:3});
-  let rendered = null, owner = null, syncing = false, failure = '';
+  let rendered = null, owner = null, syncing = false, failure = null;
 
   function drawYear(year, bills, today) {
     hideDetail();
@@ -58,16 +58,19 @@
   function render() {
     const session = appState.browser?.session;
     const name = session?.state === 'ready' && session.browserOpen ? session.accountName : null;
-    if (owner !== name) { owner = name; rendered = null; failure = ''; picker.replaceChildren(); }
+    if (owner !== name) { owner = name; rendered = null; failure = null; picker.replaceChildren(); }
     const bills = name && appState.dailyBills?.owner === name ? appState.dailyBills : null;
-    sync.disabled = syncing || !name || accountPageBusy();
-    sync.textContent = syncing ? '同步中…' : '同步账单';
+    const loading = syncing || !!appState.dailyBillsSyncing;
+    sync.disabled = loading || !name || accountPageBusy();
+    sync.textContent = loading ? '同步中…' : '同步账单';
     picker.hidden = !bills;
     calendar.hidden = !bills;
     card.querySelector('#bill-footer').hidden = !bills;
     const range = bills ? '已同步 '+bills.first+' 至 '+bills.last+' · '+bills.rowCount+' 条账单' : '';
-    sync.title = range || '同步 AutoDL 按日账单';
-    card.querySelector('#bill-status').textContent = syncing ? '' : failure;
+    const schedule = '每天 00:05 自动同步（北京时间）';
+    sync.title = bills ? range+'\n上次同步 '+time(bills.checkedAt,true)+'\n'+schedule : schedule;
+    if (failure && failure.checkedAt !== bills?.checkedAt) failure = null;
+    card.querySelector('#bill-status').textContent = loading ? '' : failure?.message || '';
     if (!bills) {
       rendered = null; weeks.replaceChildren(); hideDetail();
       card.querySelector('#bill-summary').replaceChildren();
@@ -78,10 +81,10 @@
     const today = new Date(Date.now()+8*3600000).toISOString().slice(0,10);
     const firstYear = Number(bills.first.slice(0,4)), lastYear = Number(bills.last.slice(0,4));
     if (+picker.options[0]?.value !== lastYear || +picker.options[picker.length-1]?.value !== firstYear) {
-      const old = Number(picker.value);
+      const old = Number(picker.value), latest = Number(picker.options[0]?.value);
       picker.replaceChildren();
       for (let y = lastYear; y >= firstYear; y--) picker.add(new Option(y+' 年',String(y)));
-      if (old >= firstYear && old <= lastYear) picker.value = String(old);
+      if (old !== latest && old >= firstYear && old <= lastYear) picker.value = String(old);
     }
     const key = [owner,bills.checkedAt,picker.value,today].join('/');
     if (key !== rendered) { drawYear(Number(picker.value),bills,today); rendered = key; }
@@ -122,11 +125,11 @@
   picker.addEventListener('change', render);
   sync.addEventListener('click', async () => {
     if (sync.disabled) return;
-    syncing = true; failure = ''; render();
+    syncing = true; failure = null; render();
     try {
       await accountCommand('daily-bills', async () => {
         try { appState.dailyBills = await api('/api/autodl/daily-bills', {}); }
-        catch (error) { failure = error.message; throw error; }
+        catch (error) { failure = {message:error.message, checkedAt:appState.dailyBills?.checkedAt}; throw error; }
       });
     } finally { syncing = false; render(); }
   });

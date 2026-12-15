@@ -1,3 +1,4 @@
+import { testSecretProtector } from './fixtures/secret-protector.mjs';
 import { configInput } from './fixtures/config.mjs';
 import { syntheticImageOptions } from './fixtures/images.mjs';
 import test from 'node:test';
@@ -24,7 +25,10 @@ async function localApp(t, unusedOptions = {}, options = {}) {
 }
 test('本地HTTP健康、首页令牌注入与静态资源正常',async t=>{
   const f=await localApp(t);assert.equal((await (await fetch(f.base+'/api/health')).json()).ok,true);
-  const home=await fetch(f.base);assert.match(await home.text(),new RegExp(f.app.token));assert.equal(home.headers.get('x-frame-options'),'DENY');assert.match(home.headers.get('content-security-policy'),/default-src 'self'/);
+  const home=await fetch(f.base),html=await home.text();
+  const {version}=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+  assert.ok(html.includes('id="app-version">v'+version+'</span>'));
+  assert.match(html,new RegExp(f.app.token));assert.equal(home.headers.get('x-frame-options'),'DENY');assert.match(home.headers.get('content-security-policy'),/default-src 'self'/);
   assert.equal((await fetch(f.base+'/app.js')).status,200);assert.equal((await fetch(f.base+'/not-a-page')).status,404);
 });
 test('任务接口要求本地令牌，合法请求返回队列状态',async t=>{
@@ -64,7 +68,8 @@ test('真实执行未经费用确认不创建任务，重复真实任务被阻�
   assert.equal((await f.request('/api/tasks',{...live,action:'observe'})).status,201);assert.equal((await f.request('/api/tasks',{...live,action:'observe'})).status,409);
 });
 test('通知配置保存但API始终掩码凭证，不发真实通知',async t=>{
-  const f=await localApp(t);const response=await f.request('/api/notifications/settings',{webhookEnabled:true,webhookUrl:'https://isolated.example.test/notify',webhookToken:'synthetic-test-secret'});assert.equal(response.status,200);
+  const f=await localApp(t,{}, {secretProtector:testSecretProtector()});
+  const response=await f.request('/api/notifications/settings',{webhookEnabled:true,webhookUrl:'https://isolated.example.test/notify',webhookToken:'synthetic-test-secret'});assert.equal(response.status,200);
   const state=await (await f.request('/api/state')).json();assert.equal(state.settings.webhookToken,'***');assert.equal(state.settings.webhookUrl,'***');assert.equal(JSON.stringify(state).includes('synthetic-test-secret'),false);
 });
 test('单进程运行锁拒绝第二实例，关闭后移除且可再次启动',async t=>{

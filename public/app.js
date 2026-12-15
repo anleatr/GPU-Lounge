@@ -4,7 +4,7 @@ const $$ = (selector, root=document) => [...root.querySelectorAll(selector)];
 const token = $('meta[name="local-token"]').content;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const time = (n, full=false) => n ? new Date(n).toLocaleString('zh-CN', full ? {hour12:false} : {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) : '—';
-const STATES = {queued:'等待首次检查',watching:'监测库存',preparing:'核对配置',submitting:'提交中',verifying:'验证实例与数据',reconciling:'等待绑定核对',paused:'已暂停',found:'已找到资源',completed:'已完成',attention:'需要处理',expired:'监测已到期',cancelled:'已停止'};
+const STATES = {queued:'等待首次检查',watching:'监测库存',preparing:'核对配置',submitting:'提交中',verifying:'确认实例创建',reconciling:'等待绑定核对',paused:'已暂停',found:'已找到资源',completed:'已完成',attention:'需要处理',expired:'监测已到期',cancelled:'已停止'};
 const scanLabel = c => c.scanScope==='first-page'?`首页优先，约每 ${c.fullScanSeconds}s 完整翻页`:'每轮完整翻页';
 const ACTIVE = ['queued','watching','preparing','submitting','verifying'];
 const scheduleDate = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -235,8 +235,8 @@ function renderServer(){
   // 磁盘代码已更新而后台仍在运行旧版本时提示；旧版后台的状态里没有 server 字段。
   const node=$('#stale-backend'),server=appState.server,stale=!server||server.codeChanged===true;
   node.hidden=!stale;
-  const text=!server?'本地后台仍是旧版本，新功能和1秒检查间隔都没有生效。关闭网页或再次双击“启动监测台.cmd”都不会替换已在运行的后台。请先暂停任务、确认没有“提交中/验证实例与数据/等待绑定核对”的任务，再在任务管理器“详细信息”中结束本项目的 node.exe（再次双击启动程序会显示它的 PID），关闭专用浏览器窗口，然后重新双击启动。'
-    :'磁盘上的程序已更新，但本地后台仍在运行启动时的代码。关闭网页不会停止后台。请在没有“提交中/验证实例与数据”的任务时运行 npm.cmd run stop，或再次双击“启动监测台.cmd”按提示输入 Y 重启。';
+  const text=!server?'本地后台仍是旧版本，新功能和1秒检查间隔都没有生效。关闭网页或再次双击“启动监测台.cmd”都不会替换已在运行的后台。请先暂停任务、确认没有“提交中/确认实例创建/等待绑定核对”的任务，再在任务管理器“详细信息”中结束本项目的 node.exe（再次双击启动程序会显示它的 PID），关闭专用浏览器窗口，然后重新双击启动。'
+    :'磁盘上的程序已更新，但本地后台仍在运行启动时的代码。关闭网页不会停止后台。请在没有“提交中/确认实例创建”的任务时运行 npm.cmd run stop，或再次双击“启动监测台.cmd”按提示输入 Y 重启。';
   if(stale&&node.textContent!==text)node.textContent=text;
 }
 function renderBrowser(){
@@ -285,8 +285,22 @@ function waitingForStart(t) {
 function taskBadge(t) {
   return waitingForStart(t) ? '<span class="badge neutral">待定时启动</span>' : badge(t.state);
 }
+const RECENT_TASKS = 5;
+let showHistory = false;
+const historyToggle = $('#toggle-history');
+historyToggle.addEventListener('click', () => {
+  showHistory = !showHistory;
+  renderTasks();
+});
 function renderTasks(){
+  // 服务端按创建时间倒序返回；统计与详情保留完整队列，轮询只渲染当前展开的卡片。
   const tasks=appState.tasks;
+  const older = Math.max(0, tasks.length - RECENT_TASKS);
+  if (!older) showHistory = false;
+  historyToggle.hidden = !older;
+  historyToggle.textContent = showHistory ? '收起历史任务' : '展开更早的 ' + older + ' 个任务';
+  historyToggle.setAttribute('aria-expanded', String(showHistory));
+  const visible = showHistory ? tasks : tasks.slice(0, RECENT_TASKS);
   $('#metric-active').textContent=tasks.filter(t=>ACTIVE.includes(t.state)&&!waitingForStart(t)).length;
   $('#metric-done').textContent=tasks.filter(t=>t.state==='completed').length;
   $('#metric-attention').textContent=tasks.filter(t=>['attention','reconciling'].includes(t.state)).length;
@@ -295,14 +309,14 @@ function renderTasks(){
   if (!tasks.length) {
     if (!list.firstElementChild?.classList.contains('empty')) list.innerHTML = EMPTY_TASK_LIST;
   } else {
-    const ids = new Set(tasks.map(task => task.id));
+    const ids = new Set(visible.map(task => task.id));
     const existing = new Map();
     for (const card of [...list.children]) {
       if (ids.has(card.dataset.taskId)) existing.set(card.dataset.taskId, card);
       else card.remove();
     }
     let cursor = list.firstElementChild;
-    for (const task of tasks) {
+    for (const task of visible) {
       const card = renderTaskCard(task, existing.get(task.id));
       if (card !== cursor) list.insertBefore(card, cursor);
       cursor = card.nextElementSibling;
@@ -394,11 +408,11 @@ function renderDetail(){
   const t=appState.tasks.find(t=>t.id===detailId);if(!t)return;const c=t.config;
   if($('#task-dialog').contains(document.activeElement)&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName))return;
   $('#detail-title').textContent=taskSummary(t).title;
-  const html=`<div id="detail-state">${taskBadge(t)} 检查 ${esc(t.attempts)} 次 · ${c.action==='execute'?'发现后自动提交':'仅监测通知'}</div><div class="detail-grid"><div><small>候选配置</small>${esc(candidateText(c))}<br>${esc(taskCuda(t))}${t.operation?.resource ? '<br>已提交：'+esc(resourceText(t.operation.resource)) : ''}<br>${esc(c.regions.join('、'))}<br>${c.scheduledStartAt?'计划开始 '+scheduleDate.format(c.scheduledStartAt)+'<br>':''}${c.pollSeconds}s 检查间隔 · ${esc(scanLabel(c))}</div><div><small>${c.pricePolicy==='official'?'平台报价':'单价边界'}</small>${c.pricePolicy==='official'?(t.quote?`按平台报价：单卡 ¥${esc(t.quote.host?.price)}/时<br>配置 ¥${esc(t.quote.hourly)}/时，磁盘 ¥${esc(t.quote.storageDaily)}/日`:'按提交时的平台报价，等待完整报价'):`单卡 ≤ ¥${esc(c.maxGpuHourly)}/时<br>配置总价 ≤ ¥${esc(c.maxTotalHourly)}/时，磁盘 ≤ ¥${esc(c.maxStorageDaily)}/日`}</div><div><small>${c.mode==='clone'?'源实例':'基础镜像'}</small>${esc(c.mode==='clone'?c.sourceId:c.imagePath.join(' / ')||'待核对')}${c.mode==='clone'?(t.source?'<br>源实例 '+esc(t.source.gpuModel||'型号未知')+' × '+esc(t.source.gpuCount??'?')+' · '+esc(t.source.sourceCuda?'CUDA '+t.source.sourceCuda:'CUDA 待读取')+'（只读）':'')+'<br>'+(c.copyDataDisk!==false?'含数据盘复制':'仅系统盘，未复制数据盘'):''}</div><div><small>提交状态</small>${t.operation?esc({intent:'操作意图已保存',click_started:'已进入点击，结果需核对',accepted:'已提交，继续核对实例'}[t.operation.stage]||t.operation.stage):'尚未提交'}<br>${t.operation?.receipt?.instanceId?esc(t.operation.receipt.instanceId):''}</div></div>${t.balanceCheck?.pendingQuote?'<p class="dialog-note">余额接口已连接，等待完整官方报价后判断是否充足；提交前会重新核对。</p>':t.balanceCheck?`<p class="dialog-note">最近余额预检：可用 ¥${esc(t.balanceCheck.available)} / 所需 ¥${esc(t.balanceCheck.required)}，按${t.balanceCheck.basis==='limits'?'价格上限':'实际报价'}及预计 ${esc(t.balanceCheck.hours)} 小时估算，${t.balanceCheck.includeVouchers?'含':'不含'}代金券。预检于 ${time(t.balanceCheck.checkedAt,true)}。</p>`:''}${t.lastError?`<div class="notice">${esc(t.lastError)}</div>`:''}${(t.hostCooldowns||[]).some(r=>r.until>appState.now)?`<p class="dialog-note">暂不选择的主机（最近被平台拒绝下单，到时自动恢复）：${(t.hostCooldowns||[]).filter(r=>r.until>appState.now).map(r=>esc(r.hostNumber||r.hostId)+' 约 '+Math.max(1,Math.ceil((r.until-appState.now)/60000))+' 分钟后，'+esc(r.reason)).join('；')}</p>`:''}${t.quote?`<p class="dialog-note">最后报价：配置 ¥${t.quote.hourly}/时，磁盘 ¥${t.quote.storageDaily}/日，额外扩容 ${t.quote.extraDiskGB} GB。报价不是总消费封顶；任务完成后云端实例会持续运行。</p>`:''}<div class="detail-actions">${ACTIVE.includes(t.state)?`<button class="button small" data-command="pause" data-id="${t.id}">暂停检查</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="button small" data-command="resume" data-id="${t.id}">恢复检查</button>`:''}${!['completed','cancelled'].includes(t.state)?`<button class="button small danger" data-command="cancel" data-id="${t.id}">停止本地任务</button>`:''}</div>${t.operation&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<form class="inline-form" id="attach-form"><label>核对 AutoDL 后，填写此次创建的目标实例 ID<input name="instanceId" placeholder="目标完整 ID，不是源实例" required></label><button class="button small" type="submit">校验并绑定</button></form>`:''}${t.operation&&!t.operation.receipt?.instanceId&&['click_started','accepted'].includes(t.operation.stage)&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<div class="notice"><p>没有可绑定的新实例？程序可重新读取当前账号的完整实例列表：全部都是提交前已有的实例时，才确认这次点击没有创建实例并清除提交记录，之后可恢复任务或新建同型号任务。点击后至少等待2分钟再核对。</p><button type="button" class="button small" data-command="recheck" data-id="${t.id}">重新核对实例列表</button></div>`:''}${t.operation?.receipt&&c.mode==='clone'&&c.copyDataDisk!==false&&['attention','verifying','paused'].includes(t.state)?`<div class="notice"><p>若页面没有明确的复制完成状态，请登录目标实例确认数据盘文件完整，再点下方按钮。不要仅凭开机成功确认。</p><label class="check-label"><input type="checkbox" id="data-confirmed">我已检查目标数据盘，数据复制完整</label><button type="button" class="button small" data-command="verify-data" data-id="${t.id}">提交人工数据核验</button></div>`:''}<div class="logs"><h3>运行日志 <span class="count">${t.logs.length}</span></h3><div class="log-list">${[...t.logs].reverse().map(l=>`<div class="log ${esc(l.level)}" data-key="${esc(l.at+':'+l.message.slice(0,40))}"><time>${time(l.at)}</time><span>${esc(l.message)}</span></div>`).join('')}</div></div>`;
+  const html=`<div id="detail-state">${taskBadge(t)} 检查 ${esc(t.attempts)} 次 · ${c.action==='execute'?'发现后自动提交':'仅监测通知'}</div><div class="detail-grid"><div><small>候选配置</small>${esc(candidateText(c))}<br>${esc(taskCuda(t))}${t.operation?.resource ? '<br>已提交：'+esc(resourceText(t.operation.resource)) : ''}<br>${esc(c.regions.join('、'))}<br>${c.scheduledStartAt?'计划开始 '+scheduleDate.format(c.scheduledStartAt)+'<br>':''}${c.pollSeconds}s 检查间隔 · ${esc(scanLabel(c))}</div><div><small>${c.pricePolicy==='official'?'平台报价':'单价边界'}</small>${c.pricePolicy==='official'?(t.quote?`按平台报价：单卡 ¥${esc(t.quote.host?.price)}/时<br>配置 ¥${esc(t.quote.hourly)}/时，磁盘 ¥${esc(t.quote.storageDaily)}/日`:'按提交时的平台报价，等待完整报价'):`单卡 ≤ ¥${esc(c.maxGpuHourly)}/时<br>配置总价 ≤ ¥${esc(c.maxTotalHourly)}/时，磁盘 ≤ ¥${esc(c.maxStorageDaily)}/日`}</div><div><small>${c.mode==='clone'?'源实例':'基础镜像'}</small>${esc(c.mode==='clone'?c.sourceId:c.imagePath.join(' / ')||'待核对')}${c.mode==='clone'?(t.source?'<br>源实例 '+esc(t.source.gpuModel||'型号未知')+' × '+esc(t.source.gpuCount??'?')+' · '+esc(t.source.sourceCuda?'CUDA '+t.source.sourceCuda:'CUDA 待读取')+'（只读）':'')+'<br>'+(c.copyDataDisk!==false?'含数据盘复制':'仅系统盘，未复制数据盘'):''}</div><div><small>提交状态</small>${t.operation?esc({intent:'操作意图已保存',click_started:'已进入点击，结果需核对',accepted:t.operation.receipt?.instanceId?'已确认目标实例':'已提交，等待确认目标实例'}[t.operation.stage]||t.operation.stage):'尚未提交'}<br>${t.operation?.receipt?.instanceId?esc(t.operation.receipt.instanceId):''}</div></div>${t.balanceCheck?.pendingQuote?'<p class="dialog-note">余额接口已连接，等待完整官方报价后判断是否充足；提交前会重新核对。</p>':t.balanceCheck?`<p class="dialog-note">最近余额预检：可用 ¥${esc(t.balanceCheck.available)} / 所需 ¥${esc(t.balanceCheck.required)}，按${t.balanceCheck.basis==='limits'?'价格上限':'实际报价'}及预计 ${esc(t.balanceCheck.hours)} 小时估算，${t.balanceCheck.includeVouchers?'含':'不含'}代金券。预检于 ${time(t.balanceCheck.checkedAt,true)}。</p>`:''}${t.lastError?`<div class="notice">${esc(t.lastError)}</div>`:''}${(t.hostCooldowns||[]).some(r=>r.until>appState.now)?`<p class="dialog-note">暂不选择的主机（最近被平台拒绝下单，到时自动恢复）：${(t.hostCooldowns||[]).filter(r=>r.until>appState.now).map(r=>esc(r.hostNumber||r.hostId)+' 约 '+Math.max(1,Math.ceil((r.until-appState.now)/60000))+' 分钟后，'+esc(r.reason)).join('；')}</p>`:''}${t.quote?`<p class="dialog-note">最后报价：配置 ¥${t.quote.hourly}/时，磁盘 ¥${t.quote.storageDaily}/日，额外扩容 ${t.quote.extraDiskGB} GB。报价不是总消费封顶；任务完成后云端实例会持续运行。</p>`:''}<div class="detail-actions">${ACTIVE.includes(t.state)?`<button class="button small" data-command="pause" data-id="${t.id}">暂停检查</button>`:''}${['paused','attention','found','expired'].includes(t.state)&&(!t.operation||t.operation.receipt)?`<button class="button small" data-command="resume" data-id="${t.id}">恢复检查</button>`:''}${!['completed','cancelled'].includes(t.state)?`<button class="button small danger" data-command="cancel" data-id="${t.id}">停止本地任务</button>`:''}</div>${t.operation&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<form class="inline-form" id="attach-form"><label>核对 AutoDL 后，填写此次创建的目标实例 ID<input name="instanceId" placeholder="目标完整 ID，不是源实例" required></label><button class="button small" type="submit">校验并绑定</button></form>`:''}${t.operation&&!t.operation.receipt?.instanceId&&['click_started','accepted'].includes(t.operation.stage)&&['attention','reconciling','paused','cancelled'].includes(t.state)?`<div class="notice"><p>没有可绑定的新实例？程序可重新读取当前账号的完整实例列表：全部都是提交前已有的实例时，才确认这次点击没有创建实例并清除提交记录，之后可恢复任务或新建同型号任务。点击后至少等待2分钟再核对。</p><button type="button" class="button small" data-command="recheck" data-id="${t.id}">重新核对实例列表</button></div>`:''}<div class="logs"><h3>运行日志 <span class="count">${t.logs.length}</span></h3><div class="log-list">${[...t.logs].reverse().map(l=>`<div class="log ${esc(l.level)}" data-key="${esc(l.at+':'+l.message.slice(0,40))}"><time>${time(l.at)}</time><span>${esc(l.message)}</span></div>`).join('')}</div></div>`;
   const content=$('#detail-content');if(content.dataset.html===html)return;
   // 记下日志区里看到的第一条，重写后把它放回同一位置；位于最上方时保持在最上方，便于看到新日志。
   const dialog=$('#task-dialog'),oldList=content.querySelector('.log-list'),dialogTop=dialog.scrollTop;
-  const checked=$('#data-confirmed')?.checked,typed=$('#attach-form [name=instanceId]')?.value;
+  const typed=$('#attach-form [name=instanceId]')?.value;
   let anchor=null;
   if(oldList&&oldList.scrollTop>4){const box=oldList.getBoundingClientRect();const first=[...oldList.querySelectorAll('.log')].find(el=>el.getBoundingClientRect().bottom>box.top+1);
     if(first)anchor={key:first.dataset.key,offset:first.getBoundingClientRect().top-box.top,top:oldList.scrollTop};}
@@ -406,12 +420,19 @@ function renderDetail(){
   const list=content.querySelector('.log-list');
   if(list&&anchor){const same=[...list.querySelectorAll('.log')].find(el=>el.dataset.key===anchor.key);
     list.scrollTop=same?list.scrollTop+same.getBoundingClientRect().top-list.getBoundingClientRect().top-anchor.offset:anchor.top;}
-  if(checked&&$('#data-confirmed'))$('#data-confirmed').checked=true;
   if(typed&&$('#attach-form [name=instanceId]'))$('#attach-form [name=instanceId]').value=typed;
   $('#attach-form')?.addEventListener('submit',async e=>{e.preventDefault();await perform('attach',t.id,{instanceId:e.target.elements.instanceId.value});});
 }
 // 打开另一个任务的详情时从头显示。
 function openDetail(id){detailId=id;$('#detail-content').dataset.html='';$('#detail-content').innerHTML='';renderDetail();$('#task-dialog').showModal();}
+function renderConnection(connected) {
+  const footer = $('.sidebar-bottom'), status = $('#connection');
+  const label = connected ? '已连接' : '已断开';
+  if (status.textContent !== label) status.textContent = label;
+  footer.classList.toggle('connected', connected);
+  footer.classList.toggle('disconnected', !connected);
+  footer.title = connected ? '本地服务已连接 · 最后同步 '+time(appState.now) : '本地服务已断开';
+}
 async function readState(){
   try{const next=await api('/api/state',undefined,AbortSignal.timeout(10000));
     if(refreshRequested)return;
@@ -419,9 +440,7 @@ async function readState(){
     syncTheme(next.theme);
     // 同步刚完成时，同步前发出的轮询结果可能更旧；保留较新的型号目录。
     if(previousCatalog&&!(appState.gpuCatalog?.checkedAt>=previousCatalog.checkedAt))appState.gpuCatalog=previousCatalog;
-    $('#connection').textContent='已连接';
-    $('.sidebar-bottom').classList.remove('disconnected');
-    $('.sidebar-bottom').title='最后同步 '+time(appState.now);
+    renderConnection(true);
     $('#last-updated').hidden=true;
     renderServer();renderModelCatalog();renderBrowser();
     if(!$('#queue').classList.contains('hidden'))renderTasks();
@@ -430,8 +449,7 @@ async function readState(){
     window.dispatchEvent(new Event('appstatechange'));
   } catch (e) {
     if (!refreshRequested) {
-      $('#connection').textContent='已断开';
-      $('.sidebar-bottom').classList.add('disconnected');
+      renderConnection(false);
       $('#last-updated').textContent='服务未连接，监测可能已经停止';
       $('#last-updated').hidden=false;
     }
@@ -462,7 +480,6 @@ async function perform(command,id,data={}){
     data={confirmed:true,expectedUpdatedAt:task.updatedAt};
   }
   if(command==='cancel'&&!confirm('停止后不再检查。云端已创建的实例和磁盘会保留，仍可能计费，需到 AutoDL 管理。继续停止本地任务？'))return;
-  if(command==='verify-data'){if(!$('#data-confirmed')?.checked){toast('请先确认已核验目标数据盘的文件完整',true);return;}data.confirmed=true;}
   if(command==='recheck'){if(!confirm('将只读重新读取 AutoDL 实例列表。没有新增实例时清除此次提交记录；有新增实例时保留记录，请核对后绑定。继续？'))return;data.confirmed=true;}
   try{const result=await api(`/api/tasks/${id}/${command}`,data);
     toast(command==='attach'?'目标实例已绑定':command==='recheck'?(result.result?.cleared?'核对完成：没有新增实例，已清除此次提交记录':'实例列表有提交前没有的实例 '+(result.result?.extra||[]).map(i=>i.id).slice(0,3).join('、')+'，请核对后绑定'):'任务已更新',command==='recheck'&&!result.result?.cleared);

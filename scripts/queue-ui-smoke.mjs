@@ -1,3 +1,4 @@
+import { testSecretProtector } from '../tests/fixtures/secret-protector.mjs';
 import { chromium } from 'playwright';
 import { createApplication } from '../src/server.mjs';
 import { SyntheticAdapter } from '../tests/fixtures/synthetic-adapter.mjs';
@@ -16,7 +17,7 @@ const adapter = Object.assign(new SyntheticAdapter(), {
   instances: async () => [],
 });
 const app = createApplication({
-  runtimeDir:dir, startEngine:false, adapters:{autodl:adapter},
+  runtimeDir:dir, startEngine:false, secretProtector:testSecretProtector(), adapters:{autodl:adapter},
   walletOptions:{ clock:()=>now, fetchImpl:async()=>{
     balanceCalls++;
     return new Response(JSON.stringify({code:'Success',data:{assets:100000+balanceCalls*1000,voucher_balance:0}}));
@@ -28,7 +29,7 @@ for (let i=0;i<20;i++) {
   const task=app.store.create(normalizeConfig(configInput({name:'队列测试任务 '+i})));
   app.store.patch(task,{state:'cancelled'});
 }
-const browser=await chromium.launch({channel:'msedge',headless:true});
+const browser=await chromium.launch({channel:process.platform==='darwin'?'chrome':'msedge',headless:true});
 try {
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   const base='http://127.0.0.1:'+app.server.address().port;
@@ -59,6 +60,30 @@ try {
   assert.equal(await page.locator('[data-view=notifications],#notifications').count(),0);
   await page.locator('[data-view=queue]').click();
   if(await page.locator('#tasks').isHidden())await page.locator('#toggle-queue').click();
+  const {version}=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+  assert.equal(await page.locator('#app-version').textContent(),'v'+version);
+  for (const width of [1000, 1440]) {
+    await page.setViewportSize({width,height:900});
+    const footer=await page.locator('.sidebar-bottom').evaluate(node=>{
+      const rect=selector=>node.querySelector(selector).getBoundingClientRect();
+      const label=rect('.service-name'),version=rect('#app-version');
+      return node.scrollWidth<=node.clientWidth && label.width>0 && label.right<version.left &&
+        Math.abs((label.top+label.bottom-version.top-version.bottom)/2)<1;
+    });
+    assert.ok(footer,'本地服务与版本号应同一行居中且无溢出');
+  }
+  const cards=page.locator('#tasks .task-card'),history=page.locator('#toggle-history');
+  assert.equal(await page.locator('#task-count').textContent(),'20');
+  assert.deepEqual(await cards.evaluateAll(nodes=>nodes.map(card=>card.dataset.taskId)),app.store.tasks().slice(0,5).map(task=>task.id));
+  assert.match(await history.innerText(),/15/);
+  await history.click();
+  assert.equal(await cards.count(),20);
+  await page.evaluate(()=>refresh());
+  assert.equal(await cards.count(),20);
+  await history.click();
+  assert.equal(await cards.count(),5);
+  await history.click();
+  await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
   assert.equal(await page.locator('#tasks').evaluate(node=>getComputedStyle(node).overflowY),'visible');
   await page.evaluate(()=>{
     window.savedCard=document.querySelector('[data-task-id]');

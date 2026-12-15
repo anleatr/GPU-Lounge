@@ -35,11 +35,11 @@ test('结算时还需总费用、磁盘日费、复制勾选和目标容量',()=
   assert.ok(verifyQuote({...q,hourly:8},c,source).includes('结算配置总价未知、无效或超限'));
   assert.ok(verifyQuote({...q,storageDaily:null},c,source).includes('磁盘日费未知、无效或超限'));
 });
-test('GPU运行但缺少数据复制证据时不能判定克隆成功',()=>{
-  assert.equal(assessInstance({running:true,gpuVerified:true},'clone').state,'verifying');
-  assert.equal(assessInstance({running:true,gpuVerified:true,copyComplete:true},'clone').state,'completed');
-  assert.equal(assessInstance({running:true,gpuVerified:true,copyComplete:true,copyFailed:true},'clone').state,'attention');
-  assert.equal(assessInstance({running:true,gpuVerified:false},'create').state,'verifying');
+test('仅将已确认目标 ID 的创建任务标为完成，保留平台明确报错',()=>{
+  assert.equal(assessInstance({id:'new-id',running:false},'create').state,'completed');
+  assert.equal(assessInstance({id:'new-id',copyComplete:false},'clone').state,'completed');
+  assert.equal(assessInstance({id:'new-id',copyFailed:true},'clone').state,'attention');
+  assert.equal(assessInstance({running:true},'create').state,'verifying');
 });
 test('真实自动付费必须显式授权且必须配置预算',()=>{
   assert.throws(()=>normalizeConfig({provider:'autodl',action:'execute'}),/确认预算/);
@@ -118,7 +118,7 @@ test('页面解析：实例行的全部 ID 片段、复制中优先于“复制�
   for (const bad of [true,[5],'0x10','1e3']) assert.throws(()=>config({gpuCount:bad}),/GPU|数量|卡/);
   assert.equal(config({gpuCount:'2'}).gpuCount,2);
   const { assessInstance } = await import('../src/matching.mjs');
-  assert.equal(assessInstance({running:true,gpuVerified:true,copyComplete:true,progress:'数据盘复制中'},'clone',true).state,'verifying');
+  assert.equal(assessInstance({id:'new-id',running:true,gpuVerified:true,copyComplete:true,progress:'数据盘复制中'},'clone',true).state,'completed');
 });
 test('Webhook 地址换到另一个网站时不沿用原 Token；同一网站换路径可以沿用',()=>{
   const stored={webhookUrl:'https://a.example.test/notify',webhookToken:'synthetic-token-a'};

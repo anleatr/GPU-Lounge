@@ -157,8 +157,29 @@ svg { display: block; width: 20px; height: 20px; flex: none; }
 .nav-item:hover { background: #ffffff0e; color: white; }
 .nav-item.active { background: var(--rail-active); color: var(--rail); font-weight: 620; }
 .sidebar :focus-visible { outline-color: var(--rail-active); }
-.sidebar-bottom { display: flex; align-items: center; gap: 10px; margin-top: auto; padding: 18px 12px 4px; border-top: 1px solid #ffffff20; font-size: 13px; }
-#connection { margin-left: auto; }
+.sidebar-bottom {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: auto;
+  padding: 16px 12px 2px;
+  border-top: 1px solid #ffffff1a;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.sidebar-bottom:not(.connected) .service-name { display: none; }
+.sidebar-bottom.connected #connection { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#app-version {
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: #ffffff12;
+  color: #ffffffc9;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
 .online-dot, .badge::before, .instance-state::before {
   content: "";
   display: inline-block;
@@ -168,7 +189,8 @@ svg { display: block; width: 20px; height: 20px; flex: none; }
   border-radius: 50%;
   background: currentColor;
 }
-.online-dot { background: #8bdcae; }
+.online-dot { background: #ffffff70; }
+.connected .online-dot { background: #8bdcae; }
 .disconnected .online-dot { background: #ff998d; }
 main { margin-left: var(--sidebar-width); padding: 0 var(--gutter) 40px; }
 main > * { max-width: 1180px; margin-inline: auto; }
@@ -596,7 +618,10 @@ input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 0; 
 #metric-attention { color: var(--amber); }
 #queue-summary:not(:empty) { margin-top: 8px; color: var(--muted); }
 .queue-panel .panel-heading { margin-bottom: 0; }
-.queue-panel.collapsed .tasks { display: none; }
+.queue-panel.collapsed .tasks, .queue-panel.collapsed #toggle-history { display: none; }
+#toggle-history { display: flex; width: 100%; align-items: center; justify-content: center; gap: 10px; margin-top: 12px; color: var(--accent); }
+#toggle-history::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+#toggle-history[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
 .tasks { overflow: visible; }
 .task-card { border-top: 1px solid var(--line); padding-block: 18px; }
 .task-card:first-child { margin-top: 14px; }

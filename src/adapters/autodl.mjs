@@ -1083,7 +1083,8 @@ export class AutoDLBrowserAdapter {
       if (candidates.length === 1) {
         const target = candidates[0];
         Object.assign(receipt, { instanceId: target.id, evidence: 'unique-new-instance-on-selected-host',
-          lateIds: this.strays(t, instances, target.id), ...(target.failed ? {} : { allocatedAt: Date.now() }) });
+          lateIds: this.strays(t, instances, target.id), ...(target.failed ? { failed: true } : { allocatedAt: Date.now() }),
+          ...(target.copyFailed ? { copyFailed: true } : {}) });
       }
     } catch {}
     return receipt;
@@ -1197,7 +1198,8 @@ export class AutoDLBrowserAdapter {
     const found = (await this.instances(instanceModels(t))).find(i => hasId(i, id)), instance = found && { ...found, id };
     if (!this.verifyIdentity(instance,t)) fail('INSTANCE','目标实例的地区/精确 GPU 型号/数量不匹配，或选中了源实例');
     if ((t.operation.baselineIds || []).includes(id)) fail('INSTANCE','目标实例已存在于提交前基线，请避免将原有实例错误绑定为此次新实例');
-    return {instanceId:id,acceptedAt:t.operation.at,manual:true};
+    return {instanceId:id,acceptedAt:t.operation.at,manual:true,
+      ...(instance.failed ? {failed:true} : {}), ...(instance.copyFailed ? {copyFailed:true} : {})};
   }
   // 重新读取完整实例列表，返回提交前基线之外的全部实例（不限型号，任何新增都不能当作“未创建”）。
   async recheckSubmission(t) {

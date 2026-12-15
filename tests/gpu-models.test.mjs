@@ -41,10 +41,10 @@ for (const mode of ['create','clone']) {
     assert.deepEqual(verifyQuote(quote,config,source),[]);
     for (const host of wrong) assert.ok(verifyQuote({...quote,host},config,source).includes('型号不符'));
   });
-  test(mode+' 非 4090 合成测试走完整验证与通知，且仅提交一次', async t => {
+  test(mode+' 非 4090 合成测试确认创建并通知，且仅提交一次', async t => {
     const f=fixture(t,{mode,gpuModel:mode==='create'?'L20':'A100 80GB',gpuCount:2});
     await f.engine.tick();
-    assert.equal(f.task.state,'verifying');
+    assert.equal(f.task.state,'completed');
     assert.equal(f.task.operation.quote.host.gpuModel,f.task.config.gpuModel);
     await f.due(80000);await f.due(80000);
     assert.equal(f.task.state,'completed');assert.equal(f.submissions,1);
