@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { createApplication } from '../../src/server.mjs';
 import { AppError } from '../../src/errors.mjs';
 import { emptyDestination, migrateRuntime, runtimeDirectory } from '../data-directory.mjs';
-import { taskIndicator } from '../task-indicator.mjs';
+import { taskIndicator, acknowledgeCompletions } from '../task-indicator.mjs';
 
 const [userData, executable] = process.argv.slice(2);
 const emit = (type, fields = {}) => process.stdout.write(JSON.stringify({ type, ...fields }) + '\n');
@@ -31,6 +31,12 @@ const secretProtector = {
 };
 
 let service, runtimeDir, timer, updates, closing = false;
+let lastState;
+function updateIndicator() {
+  const state = taskIndicator(service.store.tasks());
+  if (state !== lastState) { emit('status', { state }); lastState = state; }
+}
+
 async function stop(destination) {
   if (closing) return;
   closing = true;
@@ -61,6 +67,10 @@ try {
     try {
       const command = JSON.parse(line);
       if (command.type === 'stop') await stop();
+      if (command.type === 'completions-read' && !closing) {
+        acknowledgeCompletions(service.store);
+        updateIndicator();
+      }
       if (command.type === 'update') await updates.command(command.action);
       if (command.type === 'migrate') {
         const target = await emptyDestination(runtimeDir, command.directory);
@@ -76,10 +86,9 @@ try {
   });
   emit('ready', { port: service.server.address().port, runtimeDir });
   updates.start();
-  let lastState, notificationCount = service.store.data.notifications.length;
+  let notificationCount = service.store.data.notifications.length;
   timer = setInterval(() => {
-    const state = taskIndicator(service.store.tasks());
-    if (state !== lastState) { emit('status', { state }); lastState = state; }
+    updateIndicator();
     const notes = service.store.data.notifications;
     for (const note of notes.slice(notificationCount)) {
       emit('notification', { id: note.id, title: 'GPU 候机室 · ' + note.name, message: note.message });

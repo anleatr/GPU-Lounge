@@ -6,20 +6,33 @@ import { SecretStorage } from './credentials.mjs';
 import { isValidScheduledStart } from './config.mjs';
 import { canReplaceTask, sameTaskResource, manualCompletionPatch } from './task-conflicts.mjs';
 import { carryRejections, activeCooldowns } from './host-cooldown.mjs';
+// v1.0.2 在确认实例后将 nextCheckAt 写为 null。只修复回执与结果吻合的非运行任务。
+function repairFinishedCheckTime(task) {
+  if (task?.nextCheckAt !== null || !['completed','attention','cancelled'].includes(task.state)
+      || !Number.isFinite(task.updatedAt) || task.operation?.stage !== 'accepted') return false;
+  const id = task.operation.receipt?.instanceId;
+  if (typeof id !== 'string' || !id.trim() || task.result?.id !== id) return false;
+  task.nextCheckAt = task.updatedAt;
+  return true;
+}
+
 export class Store {
   constructor(dir, { clock = () => Date.now(), secretProtector } = {}) {
     this.secretStorage = new SecretStorage(secretProtector);
     this.clock = clock;
     this.dir = path.resolve(dir); this.file = path.join(this.dir, 'state.json');
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    let original, repaired = false;
     if (fs.existsSync(this.file)) {
       try {
-        this.data = JSON.parse(fs.readFileSync(this.file, 'utf8').replace(/^\uFEFF/, ''));
+        original = fs.readFileSync(this.file, 'utf8');
+        this.data = JSON.parse(original.replace(/^\uFEFF/, ''));
         if (this.data.version !== 1 || !Array.isArray(this.data.tasks) || !Array.isArray(this.data.notifications)) throw new Error('schema');
         this.data.settings ||= {};
         if (typeof this.data.settings !== 'object' || Array.isArray(this.data.settings)) throw new Error('settings');
         const states = new Set(['queued','watching','preparing','submitting','verifying','paused','cancelled','expired','found','attention','reconciling','completed']);
         for (const t of this.data.tasks) {
+          if (repairFinishedCheckTime(t)) repaired = true;
           if (!t || typeof t.id !== 'string' || !t.config || !['demo','autodl'].includes(t.config.provider)
             || !states.has(t.state) || !Array.isArray(t.logs) || !Number.isFinite(t.deadlineAt) || !Number.isFinite(t.nextCheckAt)) throw new Error('task');
           if (t.operation && !['intent','click_started','accepted'].includes(t.operation.stage)) throw new Error('operation');
@@ -43,7 +56,12 @@ export class Store {
       task.logs.push({at:this.clock(),level:'warn',message:'旧版演练任务已停用，记录保留在本机，不再执行或发送通知'});
       task.logs=task.logs.slice(-200); changed=true;
     }
-    if (changed) this.save();
+    // 等整份文件通过校验并成功解锁凭据，再备份原始文件。备份不包含内存中解密后的凭据。
+    if (repaired) {
+      const backup = this.file + '.before-repair-' + randomUUID() + '.bak';
+      fs.writeFileSync(backup, original, { flag: 'wx', mode: 0o600, flush: true });
+    }
+    if (changed || repaired) this.save();
   }
   save() {
     const snapshot = this.secretStorage.serialize(this.data);

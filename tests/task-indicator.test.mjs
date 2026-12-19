@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { taskIndicator, badgeBitmap } from '../desktop/task-indicator.mjs';
+import { taskIndicator, acknowledgeCompletions, badgeBitmap } from '../desktop/task-indicator.mjs';
 
 test('预约到点前不显示正在搜索，也不遮住其他任务的提示', () => {
   const config = { provider: 'autodl', action: 'execute' };
@@ -34,4 +34,39 @@ test('仅剩历史占卡记录时清除任务栏圆点，旧任务不会遮住�
   assert.equal(taskIndicator([]), null);
   assert.equal(taskIndicator([withAllocation, legacy]), null);
   assert.equal(taskIndicator([withAllocation, { config, state: 'watching' }, legacy]), 'searching');
+});
+
+test('多条完成提醒合并，轮询不清除，打开窗口后一次保存并恢复其他任务的灯色', () => {
+  const config = {provider:'autodl', action:'execute'};
+  const active = {config, state:'watching'};
+  const done = {config, state:'completed', completionUnread:true};
+  const tasks = [active, done, {...done}];
+  let saves = 0;
+  const store = {tasks:()=>tasks,save(){saves++;}};
+  for (const now of [1, 2, 86400000]) assert.equal(taskIndicator(tasks,now), 'allocated');
+  assert.equal(saves,0);
+  acknowledgeCompletions(store);
+  assert.equal(taskIndicator(tasks),'searching');
+  assert.equal(saves,1);
+  acknowledgeCompletions(store);
+  assert.equal(saves,1);
+  active.state='attention';
+  assert.equal(taskIndicator(tasks),'attention');
+  tasks.push({config,state:'completed',completionUnread:true});
+  assert.equal(taskIndicator(tasks),'allocated');
+  acknowledgeCompletions(store);
+  assert.equal(taskIndicator(tasks),'attention');
+  assert.equal(saves,2);
+});
+
+test('手动完成、已删除、仅通知和历史任务不产生未读蓝点，保存失败时保留蓝点', () => {
+  const config={provider:'autodl',action:'execute'};
+  const done={config,state:'completed',completionUnread:true};
+  const excluded=[{...done,manualCompletion:{}},{...done,deletedAt:1},
+    {...done,config:{...config,action:'observe'}},{...done,config:{...config,provider:'demo'}},
+    {state:'completed',config,operation:{allocatedAt:1}}];
+  assert.equal(taskIndicator(excluded),null);
+  const store={tasks:()=>[done,...excluded], save(){throw new Error('save failed');}};
+  assert.throws(()=>acknowledgeCompletions(store),/save failed/);
+  assert.equal(taskIndicator([done]),'allocated');
 });

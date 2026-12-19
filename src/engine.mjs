@@ -368,7 +368,8 @@ export class Engine {
     const { state, reason } = assessInstance(result, t.config.mode, t.config.copyDataDisk !== false);
     const completed = state === 'completed';
     this.store.patch(t, { state, result, lastProgress: reason, lastError: completed ? null : reason,
-      errors: 0, nextCheckAt: null, balanceLow: null });
+      errors: 0, nextCheckAt: this.clock(), balanceLow: null,
+      ...(completed && !receipt.manual ? { completionUnread: true } : {}) });
     this.store.log(t, completed ? 'info' : 'warn', reason + ' · ' + result.id);
     if (completed) {
       const note = t.config.mode === 'clone' && t.config.copyDataDisk !== false

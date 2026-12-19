@@ -112,29 +112,47 @@
 
               <label class="check-label"><input type="checkbox" name="copyDataDisk" checked>同时复制数据盘</label>
             </div>
-            <div class="task-schedule">
-              <label class="check-label"><input id="schedule-enabled" type="checkbox" aria-controls="schedule-fields">定时启动监测</label>
+            <section class="task-schedule" aria-labelledby="schedule-title">
+              <div class="schedule-heading">
+                <h3 id="schedule-title">开始时间</h3>
+                <div class="schedule-modes" role="radiogroup" aria-labelledby="schedule-title">
+                  <label>
+                    <input type="radio" name="startMode" id="schedule-now" value="now" checked>
+                    <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 5 11 7-11 7Z"/></svg>立即监测</span>
+                  </label>
+                  <label>
+                    <input type="radio" name="startMode" id="schedule-enabled" value="later" aria-controls="schedule-fields">
+                    <span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>定时监测</span>
+                  </label>
+                </div>
+              </div>
               <fieldset id="schedule-fields" aria-labelledby="schedule-title" aria-describedby="schedule-preview" disabled hidden>
-                <div class="schedule-heading"><strong id="schedule-title">启动时间</strong><span>本机时间 · 24 小时制</span></div>
+                <div class="schedule-presets" role="group" aria-label="快捷时间">
+                  <button type="button" data-delay="15">15 分钟后</button>
+                  <button type="button" data-delay="30">30 分钟后</button>
+                  <button type="button" data-delay="60">1 小时后</button>
+                  <button type="button" data-delay="morning">明早 09:00</button>
+                </div>
                 <div class="schedule-editor">
-                  <div class="schedule-digits">
-                    <label class="schedule-part"><input id="scheduled-hour" type="text" inputmode="numeric" maxlength="2" placeholder="--" autocomplete="off" required aria-label="小时"><span>时</span></label>
-                    <span class="schedule-colon" aria-hidden="true">:</span>
-                    <label class="schedule-part"><input id="scheduled-minute" type="text" inputmode="numeric" maxlength="2" placeholder="--" autocomplete="off" required aria-label="分钟"><span>分</span></label>
+                  <input type="date" id="scheduled-date" required aria-label="开始日期">
+                  <div class="schedule-clock">
+                    <div class="schedule-digits">
+                      <input id="scheduled-hour" type="text" inputmode="numeric" maxlength="2" placeholder="时" autocomplete="off" required aria-label="小时">
+                      <span aria-hidden="true">:</span>
+                      <input id="scheduled-minute" type="text" inputmode="numeric" maxlength="2" placeholder="分" autocomplete="off" required aria-label="分钟">
+                      <button type="button" id="schedule-picker-toggle" aria-label="选择时间" title="选择时间" aria-expanded="false" aria-controls="schedule-picker">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                      </button>
+                    </div>
+                    <div id="schedule-picker" role="group" aria-label="选择开始时间" hidden>
+                      <div id="schedule-hours" class="schedule-wheel" role="listbox" aria-label="小时" tabindex="0"></div>
+                      <div id="schedule-minutes" class="schedule-wheel" role="listbox" aria-label="分钟" tabindex="0"></div>
+                    </div>
                   </div>
-                  <button type="button" id="schedule-picker-toggle" aria-expanded="false" aria-controls="schedule-picker">选择时间</button>
+                  <p id="schedule-preview" role="status"></p>
                 </div>
-                <div id="schedule-picker" hidden>
-                  <div class="schedule-units">
-                    <button type="button" id="schedule-hour-tab" aria-controls="schedule-hours" aria-pressed="true">小时</button>
-                    <button type="button" id="schedule-minute-tab" aria-controls="schedule-minutes" aria-pressed="false">分钟</button>
-                  </div>
-                  <div class="schedule-grid" id="schedule-hours" role="group" aria-label="选择小时"></div>
-                  <div class="schedule-grid" id="schedule-minutes" role="group" aria-label="常用分钟" hidden></div>
-                </div>
-                <p class="hint" id="schedule-preview" role="status"></p>
               </fieldset>
-            </div>
+            </section>
             <div class="task-submit"><label id="consent-label" class="consent hidden"><input type="checkbox" name="paidConsent"><span>我授权按 AutoDL 实时报价自动创建或克隆实例并开机，产生相应费用。</span></label>
               <button type="submit" id="submit-task" class="button primary wide">创建任务</button>
             </div>

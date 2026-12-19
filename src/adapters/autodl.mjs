@@ -1,3 +1,6 @@
+import { withInstancePage } from './instance-page.mjs';
+import { withCardlessPage } from './cardless.mjs';
+import { withTransferPage } from './transfer.mjs';
 import { taskResources } from '../config.mjs';
 import path from 'node:path';
 import os from 'node:os';
@@ -421,7 +424,7 @@ export class AutoDLBrowserAdapter {
       return { texts, instances: [] };
     }
     const instances = nonempty.map(row => {
-      const instance = parseInstanceRow(row.text, expectedModel);
+      const instance = parseInstanceRow(row.text, expectedModel, row.statusText);
       if (instance && row.name && row.nameId === instance.id) instance.name = row.name;
       return instance;
     });
@@ -455,6 +458,21 @@ export class AutoDLBrowserAdapter {
     await this.goto(LIST);
     return this.scanInstances(expectedModel, { includeNames });
   }
+  async backgroundInstances() {
+    const owner = this.sessionStatus().accountName;
+    return withInstancePage(this, owner, async ({ view, checkOwner }) => {
+      await view.goto(LIST);
+      const rows = await view.scanInstances('', { settled: true, includeNames: true });
+      await checkOwner();
+      return rows;
+    });
+  }
+  withCardlessPage(owner,work) {
+    return withCardlessPage(this,owner,work);
+  }
+  withTransferPage(owner,work) {
+    return withTransferPage(this,owner,work);
+  }
   async instanceSshCommand(instanceId) {
     await this.browser();
     const tab = await this.context.newPage();
@@ -468,8 +486,8 @@ export class AutoDLBrowserAdapter {
       const url = new URL(tab.url());
       if (url.origin !== BASE || url.pathname.replace(/\/+$/, '') !== '/console/instance/list')
         fail('SSH_UNAVAILABLE', '未在 AutoDL 实例列表中找到登录指令', { status:409 });
-      const text = await row.innerText();
-      const info = parseInstanceRow(text);
+      const [{ text, statusText }] = await row.evaluate(readInstanceRows, false);
+      const info = parseInstanceRow(text, '', statusText);
       if (!info || info.ids.length !== 1 || info.id !== instanceId)
         fail('SSH_UNAVAILABLE', '实例行的身份不明确，请同步实例后重试', { status:409 });
       if (!canReadInstanceSsh(info))

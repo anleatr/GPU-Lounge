@@ -38,8 +38,25 @@ export function parseHostRow(raw, region, expectedModel = '') {
 }
 // Runs in the console page. Capture each name and its ID together before the table can redraw.
 export function readInstanceRows(rows, includeNames) {
-  return rows.map(row => {
+  return (Array.isArray(rows) ? rows : [rows]).map(row => {
     const snapshot = { text: row.innerText };
+    // Element UI 可把表头和表体拆成两张表。状态只从同一行的状态单元格取，排除操作菜单。
+    const table = row.closest?.('table');
+    const head = table?.tHead || table?.closest('.el-table')?.querySelector('.el-table__header-wrapper thead');
+    const columns = [...(head?.rows[head.rows.length-1]?.cells || [])].filter(th =>
+      /^(?:实例|运行|实例运行)?状态$/.test(th.textContent.replace(/\s/g,'')));
+    const cell = columns.length === 1 && row.cells?.[columns[0].cellIndex];
+    if (cell) {
+      const labels = [cell, ...cell.querySelectorAll('[title],[aria-label]')].filter(n =>
+        !n.closest('button,a,[role="button"],[role="menuitem"]') && n.getClientRects().length)
+        .flatMap(n => [n.title, n.getAttribute('aria-label')]).filter(label => /^无卡(?:模式)?(?:运行中?|开机)?$/.test(label));
+      snapshot.statusText = [cell.innerText, ...labels].join('\n').trim();
+    } else if (row.cells) {
+      // 无表头时只采用独立状态单元格，跳过包含开机按钮的操作列。
+      const states = [...row.cells].filter(td => !td.querySelector('button,a,[role=button],[role=menuitem]') &&
+        /^(?:无卡(?:模式)?(?:开机|运行中?)?|已关机|运行中|已开机)$/.test(td.innerText.replace(/\s/g,'')));
+      if (states.length === 1) snapshot.statusText = states[0].innerText.trim();
+    }
     if (!includeNames) return snapshot;
     // AutoDL renders the clickable UUID, then the saved name and its pencil in a sibling div.
     // An unnamed instance has an add-name button here. An in-progress edit has an input instead.
@@ -54,7 +71,7 @@ export function readInstanceRows(rows, includeNames) {
   });
 }
 
-export function parseInstanceRow(text, expectedModel = '') {
+export function parseInstanceRow(text, expectedModel = '', statusText) {
   // ids：行中所有形如实例 ID 的片段。实例名称或备注也可能长这样，对账时用全部片段判断是否为新实例，不只看第一个。
   const ids = [...new Set([...text.matchAll(/\b[a-z0-9]{8,24}-[a-z0-9]{6,24}\b/gi)].map(m => m[0]))];
   const id = ids[0];
@@ -69,12 +86,22 @@ export function parseInstanceRow(text, expectedModel = '') {
     }
   }
   const gpu = gpuEvidence.size === 1 ? [...gpuEvidence.values()][0] : null;
+  const status = (statusText ?? text).replace(/[\s\u200b]+/g,'');
+  const stopped = /已关机/.test(status);
+  const changing = /待确认|切换中|开机中|关机中|启动中|重启中|创建中|克隆中|开机失败|创建失败|克隆失败/.test(status);
+  const on = /运行中|已开机/.test(status);
+  // “无卡模式开机”也可以是操作菜单项。只在明确的状态列或有运行证据时识别。
+  const noCard = statusText != null
+    ? /无卡/.test(status) && !/非无卡|退出无卡|切换.*无卡|无卡.*(?:不可用|异常|失败|已停止)/.test(status)
+    : /无卡(?:模式)?(?:运行|已开机)|(?:运行中|已开机)[（(]无卡(?:模式)?开机[）)]|(?:运行中|已开机)[（(·-]*无卡(?!(?:模式)?开机)|无卡(?:模式|开机)?[）)]*(?:运行中|已开机)/.test(status)
+      || (on && /无卡模式(?!开机)/.test(status))
+      || /(?:^|\s)无卡模式(?:$|\s)/.test(text)
+      || (!on && !/更多|操作|切换|非无卡/.test(text) && /(?:^|[\s卡])无卡(?:模式)?(?:开机)?\s*$/.test(text));
+  const runningWithoutGpu = !stopped && !changing && noCard;
   const copying = /数据盘\s*(?:复制|拷贝)[中进]/.test(text);
   return { id, ids, region: REGIONS.find(r => text.includes(r)) || '', gpuModel: gpu?.model || '',
     gpuCount: gpu?.count ?? null, hostNumber: text.match(/\b[\dA-Z]+机(?![一-龥])/)?.[0] || text.match(/[\dA-Z]+机(?![一-龥])/)?.[0] || '',
-    stopped: /已关机/.test(text), running: /(?:运行中|已开机)/.test(text) && !/(?:无卡模式|无卡开机|关机中|开机中)/.test(text),
-    runningWithoutGpu: /(?:(?:运行中|已开机)[ （(]*(?:无卡模式|无卡开机)|无卡(?:模式)?[ （(]*(?:运行中|已开机))/.test(text)
-      && !/已关机|关机中|开机中/.test(text),
+    stopped, running: on && !stopped && !changing && !runningWithoutGpu, runningWithoutGpu,
     copyFailed: /数据盘[\s\S]{0,12}(?:复制|拷贝)[\s\S]{0,8}失败/.test(text),
     // 复制中优先：同一行既有“复制中”又有“复制完成后才能写入”之类的提示时，不算完成。
     copyComplete: !copying && /数据盘\s*(?:复制|拷贝)\s*(?:已)?(?:成功|完成)(?![后前时])/.test(text),

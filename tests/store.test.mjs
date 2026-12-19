@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Store } from '../src/store.mjs';
 import { fixture } from './helpers.mjs';
 
@@ -51,4 +52,44 @@ test('重建保存失败恢复新旧任务内存，磁盘保留可恢复旧记�
   try{assert.throws(()=>f.store.create({...f.task.config,name:'替换任务'},{replaces:f.task,balanceCheck:{pendingQuote:true}}),/save failure/);}
   finally{f.store.save=save;}
   assert.equal(f.store.tasks().length,1);assert.deepEqual(f.task,previous);assert.equal(fs.readFileSync(f.store.file,'utf8'),disk);assert.equal(new Store(f.dir).tasks()[0].state,'attention');
+});
+
+test('兼容 v1.0.2 自动完成的空检查时间，备份一次且保留任务、回执和加密凭据', async t => {
+  const f=fixture(t,{mode:'clone'});
+  f.store.data.walletSettings={rememberToken:true,token:'synthetic-secret'};
+  await f.engine.tick();
+  const old=JSON.parse(fs.readFileSync(f.store.file,'utf8'));
+  const task=old.tasks[0];
+  delete task.completionUnread;
+  task.nextCheckAt=null;
+  old.tasks.push({...task,id:'failed',state:'attention',result:{...task.result,failed:true}},
+    {...task,id:'cancelled',state:'cancelled'}, {...task,id:'deleted',deletedAt:f.clock()});
+  const raw=JSON.stringify(old);
+  fs.writeFileSync(f.store.file,raw);
+  const options={secretProtector:f.secretProtector};
+  const loaded=new Store(f.dir,options);
+  const backups=()=>fs.readdirSync(f.dir).filter(n=>n.endsWith('.bak'));
+  assert.equal(backups().length,1);
+  assert.equal(fs.readFileSync(path.join(f.dir,backups()[0]),'utf8'),raw);
+  assert.equal(raw.includes('synthetic-secret'),false);
+  for (const row of old.tasks) row.nextCheckAt=row.updatedAt;
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.store.file,'utf8')),old);
+  const restarted=new Store(f.dir,options);
+  assert.deepEqual(restarted.tasks(),loaded.tasks());
+  assert.equal(restarted.data.walletSettings.token,'synthetic-secret');
+  assert.equal(backups().length,1);
+});
+
+test('不修复活动任务、缺失或冲突的回执，任一记录损坏时原文件不变', async t => {
+  const f=fixture(t);
+  await f.engine.tick();
+  const task={...f.task,nextCheckAt:null};
+  for (const change of [{state:'watching'},{state:'verifying'},{state:'queued'},{operation:null},
+    {result:{id:'different'}},{nextCheckAt:undefined},{nextCheckAt:'0'},{updatedAt:null},{logs:null}]) {
+    const raw=JSON.stringify({...f.store.data,tasks:[task,{...task,id:'broken',...change}]});
+    fs.writeFileSync(f.store.file,raw);
+    assert.throws(()=>new Store(f.dir),{code:'STATE_CORRUPT'});
+    assert.equal(fs.readFileSync(f.store.file,'utf8'),raw);
+    assert.equal(fs.readdirSync(f.dir).some(name=>name.endsWith('.bak')),false);
+  }
 });

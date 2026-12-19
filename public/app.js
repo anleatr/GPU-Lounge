@@ -225,7 +225,7 @@ function updateForm(){
   form.elements.imagePath.required=currentMode==='create';
   $('#create-fields').classList.toggle('hidden',currentMode!=='create');$('#clone-fields').classList.toggle('hidden',currentMode!=='clone');
   $('#live-source-fields').classList.toggle('hidden',currentMode!=='clone');
-  $('#submit-task').textContent='创建任务';
+  startSchedule.updateButton();
   form.elements.fullScanSeconds.disabled=form.elements.scanScope.value!=='first-page';
   updateGpuSelection();
   window.updateAccountForm?.();
@@ -556,6 +556,7 @@ const resourceText = resource => resource.gpuModel + ' × ' + resource.gpuCount 
 const candidateText = config => (config.candidates || [config]).map(resourceText).join(' / ');
 function taskPayload(form=$('#task-form')) {
   const data=Object.fromEntries(new FormData(form));
+  delete data.startMode;
   data.gpuModel=selectedGpuModel();data.gpuCount=form.elements.gpuCount.value;delete data.customGpuModel;
   const alternatives = $$('.gpu-candidate', form).map(row => {
     const model = row.querySelector('.candidate-model').value;
@@ -578,8 +579,8 @@ async function submitTask(data) {
   if('scheduledStartAt' in data) {
     if(!data.scheduledStartAt)throw Error('请选择定时启动的时间');
     if(data.scheduledStartAt<=Date.now()) {
-      startSchedule.update();
-      throw Error('原定启动时间已过，请核对新的预计时间后重新创建。');
+      startSchedule.renderPreview();
+      throw Error('原定启动时间已过，请重新选择。');
     }
     if(appState.server?.supportsScheduledStart!==true)throw Error('当前后台不支持定时启动，请先重启新版 GPU Lounge。');
   }
@@ -666,7 +667,11 @@ $('#task-form').addEventListener('invalid', event => {
   if (event.target.closest('#advanced-settings')) $('#advanced-settings').open = true;
 }, true);
 
-document.querySelector('[data-view=queue]').addEventListener('click',renderTasks);
+document.querySelector('[data-view=queue]').addEventListener('click', event => {
+  renderTasks();
+  // 创建任务后程序也会切到队列，只有用户主动打开才算已读。
+  if (event.isTrusted) window.desktopTasks?.opened();
+});
 
 $('#continue-task').addEventListener('click',async()=>{
   if(conflictBusy||!pendingConflict)return;

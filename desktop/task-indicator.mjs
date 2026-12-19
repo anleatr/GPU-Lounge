@@ -1,7 +1,25 @@
 const SEARCHING = new Set(['queued', 'watching', 'preparing', 'submitting', 'verifying']);
 
+function unreadCompletion(task) {
+  return task.completionUnread === true && task.state === 'completed' && !task.deletedAt && !task.manualCompletion
+    && task.config.provider === 'autodl' && task.config.action === 'execute';
+}
+
+// 仅由桌面窗口打开事件调用。读取状态、后台轮询及通知投递均不消耗完成提醒。
+export function acknowledgeCompletions(store) {
+  const unread = store.tasks().filter(unreadCompletion);
+  if (!unread.length) return;
+  for (const task of unread) delete task.completionUnread;
+  try { store.save(); }
+  catch (error) {
+    for (const task of unread) task.completionUnread = true;
+    throw error;
+  }
+}
+
 export function taskIndicator(tasks, now = Date.now()) {
-  // 任务队列按创建时间倒序，只用正在执行或等待处理的任务决定状态。
+  // 未读的成功提醒持续显示，打开窗口后恢复其他任务的实时状态。
+  if (tasks.some(unreadCompletion)) return 'allocated';
   for (const task of tasks) {
     if (task.deletedAt || task.config.action !== 'execute' || task.config.provider !== 'autodl') continue;
     if (task.state === 'queued' && task.config.scheduledStartAt > now) continue;

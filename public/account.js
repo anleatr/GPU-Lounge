@@ -97,12 +97,15 @@ function renderBudget() {
 function renderAccount() {
   const sync=appState.autodlInstances||{instances:[],checkedAt:null},rows=sync.instances||[],select=$('#task-form').elements.sourceId;
   const canReadSsh=accountReady()&&!sync.error&&accountBusy!=='instances'&&!browserAction;
-  const signature=JSON.stringify([rows,sync.checkedAt,sync.error,accountReady(),canReadSsh,appState.browser?.session?.readySince]);
+  const signature=JSON.stringify([rows,!!sync.checkedAt,sync.error,accountReady(),canReadSsh,appState.browser?.session?.accountName,appState.browser?.session?.readySince]);
   if(signature!==instanceSignature) {
     instanceSignature=signature;const selected=select.value;
     const placeholder=new Option(sync.checkedAt?'请选择已关机的源实例':'请先同步 AutoDL 实例','');placeholder.disabled=true;
     const options=rows.map(i=>{const option=new Option(i.id+' · '+(i.region||'地区未知')+' · '+(i.gpuModel||'型号未知')+' × '+(i.gpuCount??'?')+' · '+i.status,i.id);option.disabled=!i.cloneable||!!sync.error||!accountReady();return option;});
-    select.replaceChildren(placeholder,...options);select.value=options.some(o=>o.value===selected&&!o.disabled)?selected:'';
+    select.replaceChildren(placeholder,...options);
+    // A failed background refresh leaves the last known choice visible but unusable until verified.
+    select.value=accountReady() && rows.some(row=>row.id===selected && row.cloneable) ? selected : '';
+    select.setCustomValidity(sync.error && select.value ? '实例同步失败，请同步后再创建克隆任务' : '');
     $('#account-instances').innerHTML=rows.length?rows.map(i=>{
       const ssh=i.sshAvailable===true&&canReadSsh
         ? '<div class="instance-ssh"><button type="button" class="button small" data-instance-ssh="'+esc(i.id)+'">获取 SSH 指令</button></div>' : '';

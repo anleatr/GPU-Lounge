@@ -4,6 +4,8 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
+import { CardlessStarts } from './cardless.mjs';
+import { Transfers } from './transfers.mjs';
 import { Store } from './store.mjs';
 import { Engine } from './engine.mjs';
 import { Notifier } from './notifications.mjs';
@@ -14,9 +16,10 @@ import { blocksTask, sameTaskResource, canReplaceTask, conflictError } from './t
 import { previewPricing, pricingKey, QUOTE_MAX_AGE } from './pricing.mjs';
 import { normalizeImagePrefix } from './images.mjs';
 import { readDailyBills } from './adapters/daily-bills.mjs';
+import { scheduleInstanceSync } from './instance-sync.mjs';
 import { scheduleDailyBills } from './daily-bill-sync.mjs';
 import { Wallet, minimumBudget, availableMilli } from './wallet.mjs';
-import { validateCloneSource, publicInstance, normalizeInstanceSshCommand } from './instances.mjs';
+import { validateCloneSource, publicInstance, validInstanceId, normalizeInstanceSshCommand } from './instances.mjs';
 import { AppError, redact, messageOf, fail } from './errors.mjs';
 import { assertLocalRequest } from './local-access.mjs';
 import { AutoDLBrowserAdapter } from './adapters/autodl.mjs';
@@ -130,7 +133,19 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
   const wallet = new Wallet({...walletOptions,store});
   const notifier = new Notifier(store), engine = new Engine(store,adapters,notifier,{wallet});
   let pricePreview = null;
-  let instanceSync = { instances: [], checkedAt: null, error: null };
+  const emptyInstances = { instances: [], checkedAt: null, error: null };
+  let instanceSync = emptyInstances, instanceOwner = null;
+  function instanceSession() {
+    const s = adapters.autodl.sessionStatus?.();
+    return s?.state === 'ready' && s.browserOpen ? JSON.stringify([s.accountName, s.readySince]) : null;
+  }
+  function visibleInstances() {
+    return instanceOwner && instanceOwner === instanceSession() ? instanceSync : emptyInstances;
+  }
+  function clearInstances() {
+    instanceOwner = null;
+    instanceSync = emptyInstances;
+  }
   let billSync = null;
   function billOwner() {
     const session = adapters.autodl.sessionStatus?.();
@@ -190,15 +205,25 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
     if (duplicate) throw conflictError(duplicate);
     return replaces;
   }
-  async function readInstances(expectedModel = '') {
+  async function readInstances(expectedModel = '', background = false) {
     requireSession();
+    const adapter = adapters.autodl;
+    const owner = instanceSession();
     try {
-      if (typeof adapters.autodl.instances !== 'function') fail('INSTANCES','当前适配器不支持实例同步');
-      const rows = await adapters.autodl.instances(expectedModel, { includeNames: true });
+      if (typeof adapter.instances !== 'function') fail('INSTANCES','当前适配器不支持实例同步');
+      const rows = background && adapter.backgroundInstances
+        ? await adapter.backgroundInstances()
+        : await adapter.instances(expectedModel, { includeNames: true });
+      if (owner !== instanceSession()) fail('LOGIN_CHECK_REQUIRED','会话已变化，请重新同步实例',{status:409});
       instanceSync = { instances: rows.map(publicInstance), checkedAt: Date.now(), error: null };
+      instanceOwner = owner;
       return rows;
     } catch (error) {
-      instanceSync = { ...instanceSync, error: redact(messageOf(error)) };
+      if (owner !== instanceSession()) clearInstances();
+      else {
+        instanceSync = { ...visibleInstances(), error: redact(messageOf(error)) };
+        instanceOwner = owner;
+      }
       throw error;
     }
   }
@@ -219,6 +244,9 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
     if(!data || typeof data!=='object' || Array.isArray(data)) fail('JSON','请求正文必须是 JSON 对象');
     return data;
   }
+  const cardless = new CardlessStarts(store,adapters.autodl,browserWork);
+  const cardlessPath = '/api/autodl/start-without-gpu';
+  const transfers = new Transfers(store,adapters.autodl,browserWork);
   let installing = false, modifying = 0;
   const server = http.createServer(async(req,res)=>{
     let writing = false;
@@ -237,15 +265,34 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         if(req.method === 'GET' && url.pathname === '/api/state') return json(res,200,{...store.publicState(),theme:currentTheme(),
           browser:{status:adapters.autodl.lastStatus || '会话不可用',busy:engine.busy,workingTaskId:engine.workingTask?.id ?? null,
             session:adapters.autodl.sessionStatus?.() || {state:'unavailable',label:'会话不可用',message:'请打开专用浏览器并核验登录',checkedAt:null,browserOpen:false}},
-          autodlInstances: adapters.autodl.sessionStatus?.()?.state === 'ready' ? instanceSync : {instances:[],checkedAt:null,error:null},
+          autodlInstances: visibleInstances(),
           dailyBills: activeDailyBills(), dailyBillsSyncing: !!billSync && billSync.owner === billOwner(),
           wallet:wallet.publicState(),credentialStorage:store.secretStorage.publicState(),regions:REGIONS,gpuCatalog:normalizeGpuCatalog(store.data.gpuCatalog),server:serverState(),now:Date.now()});
+        if(req.method==='GET' && url.pathname===cardlessPath)
+          return json(res,200,cardless.detail(url.searchParams.get('requestId')));
+        const transferRoute = /^\/api\/transfers\/([a-f0-9-]{36})(?:\/(refresh|verify))?$/.exec(url.pathname);
+        if(req.method === 'GET' && url.pathname === '/api/transfers')
+          return json(res,200,{transfers:transfers.list(url.searchParams.get('requestId'))});
+        if(req.method === 'GET' && transferRoute && !transferRoute[2])
+          return json(res,200,transfers.detail(transferRoute[1]));
+        const taskQuery=/^\/api\/tasks\/([\w-]+)$/.exec(url.pathname);
+        if(req.method==='GET' && taskQuery) {
+          const task=store.publicState().tasks.find(item=>item.id===taskQuery[1]);
+          if(!task) fail('NOT_FOUND','任务不存在',{status:404});
+          return json(res,200,{task});
+        }
         if(req.method !== 'POST') fail('METHOD','不支持的请求方法',{status:405});
         if(!(req.headers['content-type'] || '').startsWith('application/json')) fail('CONTENT_TYPE','控制请求需使用 JSON',{status:415});
         const data = await body(req);
         if (installing) fail('BUSY','正在打开安装包，请稍后重试',{status:409});
         writing = true;
         modifying++;
+        if(url.pathname===cardlessPath || url.pathname===cardlessPath+'/preflight')
+          return json(res,200,await cardless.run(data,url.pathname===cardlessPath));
+        if(url.pathname === '/api/transfers/preflight') return json(res,200,await transfers.run(data));
+        if(url.pathname === '/api/transfers') return json(res,200,await transfers.run(data,true));
+        if(transferRoute?.[2]==='refresh') return json(res,200,await transfers.refresh(transferRoute[1]));
+        if(transferRoute?.[2]==='verify') return json(res,200,transfers.verify(transferRoute[1],data));
         // 正常停止本地后台：等待当前页面操作结束、保存状态、关闭专用浏览器。不关闭云端实例。
         if(url.pathname === '/api/server/stop') {
           if(data.confirm !== true) fail('CONFIRM','请明确确认停止本地后台',{status:400});
@@ -298,7 +345,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
             if(typeof adapters.autodl.logout!=='function')fail('BROWSER','当前适配器不支持清除专用浏览器登录');
             let paused=0;
             for(const task of store.tasks())if(task.config.provider==='autodl' && ['queued','watching','preparing','submitting','verifying'].includes(task.state)) {engine.control(task,'pause');paused++;}
-            instanceSync={instances:[],checkedAt:null,error:null};pricePreview=null;
+            clearInstances();pricePreview=null;
             const result=await adapters.autodl.logout();
             if (store.data.dailyBills) { delete store.data.dailyBills; store.save(); }
             if(data.clearCredentials===true) {
@@ -316,7 +363,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         }
         if (url.pathname === '/api/autodl/instance-ssh') {
           const { instanceId } = data;
-          if (typeof instanceId !== 'string' || !/^[a-z\d]{8,24}-[a-z\d]{6,24}$/i.test(instanceId))
+          if (!validInstanceId(instanceId))
             fail('CONFIG','实例 ID 无效，请重新同步实例');
           const sshCommand = await browserWork(async () => {
             requireSession();
@@ -329,6 +376,8 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           return json(res,200,{instanceId,sshCommand});
         }
         if(url.pathname === '/api/tasks') {
+          if(data.mode==='clone' && ('targetInstanceId' in data || 'targetId' in data))
+            fail('CONFIG','克隆会创建新实例，不能指定已有目标实例。向已有实例拷贝数据请用 /api/transfers');
           const config = normalizeConfig(data), replaceTaskId = data.replaceTaskId ?? null;
           if (replaceTaskId !== null && (typeof replaceTaskId !== 'string' || !/^[\w-]{1,80}$/.test(replaceTaskId)))
             fail('CONFIG', '替换任务 ID 无效');
@@ -399,7 +448,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           try {
             const method = url.pathname.endsWith('/check') ? 'checkLogin' : 'login';
             if (typeof adapters.autodl[method] !== 'function') fail('BROWSER','当前适配器未连接真实浏览器');
-            instanceSync = { instances: [], checkedAt: null, error: null };pricePreview=null;
+            clearInstances();pricePreview=null;
             return json(res,200,await adapters.autodl[method]());
           } finally {engine.busy=false;}
         }
@@ -462,12 +511,37 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       if (writing) modifying--;
     }
   });
-  let closing, stopBillSync;
+  // 桌面版使用动态端口。只写回环地址，令牌仍从当前页面获取。
+  const discovery = path.join(runtimeDir,'local-api.json');
+  server.once('listening',()=>{
+    const address = server.address();
+    if (address?.address !== '127.0.0.1') return;
+    const info = JSON.stringify({pid:process.pid,origin:'http://127.0.0.1:'+address.port});
+    const tmp = discovery+'.'+randomBytes(8).toString('hex');
+    try {
+      fs.writeFileSync(tmp,info,{mode:0o600,flag:'wx'});
+      fs.renameSync(tmp,discovery);
+      server.once('close',()=>{
+        try { if(fs.readFileSync(discovery,'utf8')===info) fs.unlinkSync(discovery); } catch {}
+      });
+    } catch {
+      try { fs.unlinkSync(tmp); } catch {}
+      console.warn('无法写入本机接口地址，可手动指定回环端口。');
+    }
+  });
+  let closing, stopBillSync, stopInstanceSync;
   if (startEngine) {
     engine.start();
+    const busy = () => installing || modifying > 0 || engine.busy || engine.stopping || engine.waitingBrowserRequests > 0;
     stopBillSync = scheduleDailyBills({
-      account: billOwner, cached: () => store.data.dailyBills, sync: syncDailyBills,
-      busy: () => installing || modifying > 0 || engine.busy || engine.stopping || engine.waitingBrowserRequests > 0,
+      account: billOwner, cached: () => store.data.dailyBills, sync: syncDailyBills, busy,
+    });
+    if (adapters.autodl.instances) stopInstanceSync = scheduleInstanceSync({
+      session: instanceSession, latest: () => visibleInstances().checkedAt,
+      // Leave the browser free for the first scan of a scheduled task about to start.
+      busy: () => busy() || store.tasks().some(t => t.state === 'queued' &&
+        t.config.scheduledStartAt != null && t.nextCheckAt <= Date.now() + 30_000),
+      sync: () => browserWork(() => readInstances('', true)),
     });
   }
   function reserveUpdate() {
@@ -477,6 +551,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
   }
   return {server,store,engine,adapters,wallet,token,reserveUpdate,close(afterClose){
     if (!closing) closing = (async () => {
+      stopInstanceSync?.();
       stopBillSync?.();
       wallet.close();
       const closed = new Promise(resolve => server.close(resolve));

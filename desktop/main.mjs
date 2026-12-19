@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createApplication } from '../src/server.mjs';
 import { emptyDestination, migrateRuntime, runtimeDirectory } from './data-directory.mjs';
-import { taskIndicator, badgeBitmap } from './task-indicator.mjs';
+import { taskIndicator, acknowledgeCompletions, badgeBitmap } from './task-indicator.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const icon = nativeImage.createFromPath(path.join(directory, 'icon.png'));
@@ -113,10 +113,23 @@ async function start() {
     if (process.platform === 'win32') window.setOverlayIcon(badges.get(state) || null, labels[state] || '');
     tray.setToolTip('AutoDL GPU 候机室' + (state ? ' · ' + labels[state] : ''));
   };
+  function onWindowOpened() {
+    if (quitting || migrating || !window.isVisible() || !window.isFocused() || window.isMinimized()
+        || window.webContents.isLoadingMainFrame() || !window.webContents.getURL().startsWith(origin + '/')) return;
+    try { acknowledgeCompletions(service.store); }
+    catch (error) { console.error('无法保存任务已读状态', error.code); }
+    updateIndicator();
+  }
+  ipcMain.on('desktop:tasks-opened', event => {
+    if (event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame) onWindowOpened();
+  });
+  window.on('focus', onWindowOpened);
+  window.on('restore', onWindowOpened);
+  window.webContents.on('did-finish-load', onWindowOpened);
   const indicatorTimer = setInterval(updateIndicator, 500);
   window.once('closed', () => clearInterval(indicatorTimer));
   // 重新显示窗口时任务栏按钮会重新创建，下次轮询重新附加状态。
-  window.on('show', () => { lastIndicator = undefined; });
+  window.on('show', () => { lastIndicator = undefined; onWindowOpened(); });
   window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
   await window.loadURL(origin);
   updates.start();

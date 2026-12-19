@@ -5,7 +5,7 @@ import UserNotifications
 private let title = "GPU 候机室"
 
 @MainActor
-final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate,
+final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
                      WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var web: WKWebView!
@@ -27,6 +27,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let bridge = """
         const desktopCall = name => window.webkit.messageHandlers.gpuLounge.postMessage(name);
         window.desktopStorage = { changeDirectory: () => desktopCall('storage') };
+        window.desktopTasks = { opened: () => desktopCall('tasks-opened') };
         window.desktopUpdates = {
             send: action => desktopCall('update:' + action),
             onState: listener => window.addEventListener('gpu-update', event => listener(event.detail))
@@ -43,6 +44,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = title
+        window.delegate = self
         window.contentView = web
         window.minSize = NSSize(width: 800, height: 600)
         window.isReleasedWhenClosed = false
@@ -107,7 +109,18 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        acknowledgeCompletions()
     }
+
+    private func acknowledgeCompletions() {
+        guard !quitting, NSApp.isActive, let window, window.isKeyWindow, window.isVisible,
+              !window.isMiniaturized, !web.isLoading, isLocal(web.url) else { return }
+        send(["type": "completions-read"])
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { acknowledgeCompletions() }
+    func applicationDidBecomeActive(_ notification: Notification) { acknowledgeCompletions() }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { acknowledgeCompletions() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showWindow()
@@ -285,6 +298,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         case "appearance:light", "appearance:dark":
             let dark = message.body as? String == "appearance:dark"
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            replyHandler(true, nil)
+        case "tasks-opened":
+            acknowledgeCompletions()
             replyHandler(true, nil)
         case "storage":
             chooseDirectory()

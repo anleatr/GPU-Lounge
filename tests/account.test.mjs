@@ -10,10 +10,10 @@ import { gate } from './helpers.mjs';
 const TOKEN='synthetic-account-wallet-token';
 const source=()=>({id:'syntheticsource-abcdef12',region:'北京B区',gpuModel:'A100 80GB',gpuCount:2,stopped:true,running:false});
 const config=(extra={})=>({provider:'autodl',mode:'clone',action:'observe',gpuModel:'A100 80GB',gpuCount:2,regions:['北京B区'],sourceId:source().id,maxGpuHourly:3,maxTotalHourly:6,maxStorageDaily:1,...extra});
-async function fixture(t){
+async function fixture(t,startEngine=false){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'autodl-account-isolated-'));let rows=[source()],calls=0,walletCalls=0,balance=100000,ready=true,wait=null;
  const autodl=Object.assign(new SyntheticAdapter(),{sessionStatus:()=>({state:ready?'ready':'expired',browserOpen:ready}),instances:async()=>{calls++;if(wait)await wait.promise;return rows;}});
- const app=createApplication({runtimeDir:dir,startEngine:false,adapters:{autodl},walletOptions:{fetchImpl:async()=>{walletCalls++;return new Response(JSON.stringify({code:'Success',data:{assets:balance,voucher_balance:50000}}));}}});
+ const app=createApplication({runtimeDir:dir,startEngine,adapters:{autodl},walletOptions:{fetchImpl:async()=>{walletCalls++;return new Response(JSON.stringify({code:'Success',data:{assets:balance,voucher_balance:50000}}));}}});
  await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+app.server.address().port;
  t.after(async()=>{await app.close();const target=path.resolve(dir);if(!target.startsWith(path.resolve(os.tmpdir())+path.sep)||!path.basename(target).startsWith('autodl-account-isolated-'))throw Error('bad cleanup');fs.rmSync(target,{recursive:true,force:true});});
  const request=(url,data,headers={})=>fetch(base+url,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':app.token,...(data===undefined?{}:{'Content-Type':'application/json'}),...headers},...(data===undefined?{}:{body:JSON.stringify(data)})});
@@ -86,4 +86,55 @@ test('余额保护关闭或仅监测可以不配置Token，预算预检本身不
  const f=await fixture(t);assert.equal((await f.request('/api/tasks',config())).status,201);await f.request('/api/tasks/'+f.app.store.tasks()[0].id+'/cancel',{});
  assert.equal((await f.request('/api/tasks',config({action:'execute',paidConsent:true,balanceGuard:false}))).status,201);assert.equal(f.walletCalls,0);
  await f.request('/api/wallet/token',{token:TOKEN});const r=await f.request('/api/wallet/preflight',config({action:'execute',paidConsent:false,expectedHours:2,balanceReserve:1}));assert.equal(r.status,200);assert.equal((await r.json()).check.required,14);assert.equal(f.app.store.tasks().length,2);
+});
+
+test('后台十分钟刷新实例并推送到状态接口，账户切换时丢弃上一次同步结果',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-12-19T13:00:00+08:00')});
+  const f=await fixture(t,true), adapter=f.app.adapters.autodl;
+  const tick=async ms=>{t.mock.timers.tick(ms);await new Promise(resolve=>setImmediate(resolve));};
+  const snapshot=async()=> (await (await f.request('/api/state')).json()).autodlInstances;
+  let owner='A', reads=0, wait;
+  adapter.sessionStatus=()=>({state:'ready',browserOpen:true,accountName:owner,readySince:1});
+  adapter.backgroundInstances=async()=>{
+    reads++;
+    if(wait) await wait.promise;
+    return [{...source(),stopped:false,runningWithoutGpu:true,sshPassword:'private-test'}];
+  };
+  await f.request('/api/autodl/instances',{});
+  assert.equal((await snapshot()).instances[0].status,'已关机');
+  await tick(599999);
+  assert.equal(reads,0);
+  await tick(1);
+  assert.equal(reads,1);
+  const state=await snapshot();
+  assert.equal(state.instances[0].status,'运行中（无卡模式）');
+  assert.doesNotMatch(JSON.stringify(state),/private-test/);
+  wait=gate();
+  await tick(600000);
+  const started=reads;
+  owner='B';
+  f.app.store.data.dailyBills={owner,checkedAt:Date.now()};
+  wait.resolve();
+  await tick(0);
+  assert.equal(started,2);
+  assert.deepEqual((await snapshot()).instances,[]);
+  await tick(15000);
+  assert.equal(reads,3);
+  assert.equal(f.calls,1);
+});
+
+test('到自动同步时间时，优先让即将启动的定时任务使用浏览器',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-12-19T13:00:00+08:00')});
+  const f=await fixture(t,true);
+  const tick=async ms=>{t.mock.timers.tick(ms);await new Promise(resolve=>setImmediate(resolve));};
+  const result=await f.request('/api/tasks',config({scheduledStartAt:Date.now()+620000}));
+  assert.equal(result.status,201);
+  const [task]=f.app.store.tasks();
+  assert.equal(f.calls,1);
+  await tick(600000);
+  assert.equal(f.calls,1);
+  assert.equal(task.state,'queued');
+  f.app.engine.control(task,'pause');
+  await tick(1250);
+  assert.equal(f.calls,2);
 });

@@ -1,5 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('desktopTasks', {
+  opened: () => ipcRenderer.send('desktop:tasks-opened'),
+});
+
 contextBridge.exposeInMainWorld('desktopStorage', {
   changeDirectory: () => ipcRenderer.send('desktop:change-data-directory'),
 });

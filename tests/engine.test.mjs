@@ -5,7 +5,7 @@ import { Engine } from '../src/engine.mjs';
 import { AppError } from '../src/errors.mjs';
 import { testConfig as normalizeConfig } from './fixtures/config.mjs';
 import { fixture, gate } from './helpers.mjs';
-import { taskIndicator } from '../desktop/task-indicator.mjs';
+import { taskIndicator, acknowledgeCompletions } from '../desktop/task-indicator.mjs';
 import { blocksTask } from '../src/task-conflicts.mjs';
 
 // 模拟平台已经受理、但第一次读取实例列表还没有目标 ID。
@@ -23,7 +23,7 @@ function delayInstanceId(f) {
 }
 
 for (const mode of ['create', 'clone']) {
-  test(mode + '：确认创建后立即完成、熄灯，保留回执且不再查询开机或复制进度', async t => {
+  test(mode + '：确认创建后立即完成，亮蓝灯直至查看，保留回执且不再查询开机或复制进度', async t => {
     const f = fixture(t, { mode });
     let reads = 0;
     f.adapter.reconcile = async () => { reads++; throw Error('已确认目标实例，无需再查询'); };
@@ -31,10 +31,24 @@ for (const mode of ['create', 'clone']) {
     await f.engine.tick();
     assert.equal(f.task.state, 'completed');
     assert.equal(f.task.result.id, f.task.operation.receipt.instanceId);
+    const reloaded = new Store(f.dir, {secretProtector:f.secretProtector});
+    const saved = reloaded.get(f.task.id);
+    assert.equal(saved.state, 'completed');
+    assert.ok(Number.isFinite(saved.nextCheckAt));
+    assert.deepEqual(saved.operation, f.task.operation);
+    const restarted = new Engine(reloaded, {autodl:f.adapter}, f.notifier, {clock:f.clock});
+    await restarted.tick();
+    assert.equal(saved.state, 'completed');
     assert.equal(f.task.result.running, undefined);
     assert.equal(f.task.result.copyComplete, undefined);
     assert.equal(f.task.manualCompletion, undefined);
-    assert.equal(taskIndicator([f.task]), null);
+    assert.equal(taskIndicator([f.task]), 'allocated');
+    assert.equal(taskIndicator(reloaded.tasks()), 'allocated');
+    acknowledgeCompletions(reloaded);
+    assert.equal(taskIndicator(reloaded.tasks()), null);
+    const afterRead = new Store(f.dir, {secretProtector:f.secretProtector});
+    assert.equal(taskIndicator(afterRead.tasks()), null);
+    assert.deepEqual(afterRead.get(f.task.id).operation, saved.operation);
     assert.equal(f.engine.hasUpdateBlocker(), false);
     assert.equal(blocksTask(f.task, f.task.config), false);
     assert.equal(f.engine.claimedIds({id:'other'}).has(f.task.result.id), true);
@@ -188,6 +202,9 @@ test('识别到目标的同时已明确报错，不误报成功也不追加轮�
     await f.due(70000);
     assert.equal(f.task.state, 'attention');
     assert.equal(f.task.result[flag], true);
+    const saved = new Store(f.dir, {secretProtector:f.secretProtector}).get(f.task.id);
+    assert.equal(saved.state, 'attention');
+    assert.ok(Number.isFinite(saved.nextCheckAt));
     assert.equal(taskIndicator([f.task]), 'attention');
     assert.equal(f.submissions, 1);
     assert.equal(f.store.data.notifications.some(n=>n.event==='completed'), false);

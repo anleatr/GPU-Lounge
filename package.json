@@ -1,6 +1,6 @@
 {
   "name": "autodl-gpu-watch",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -19,6 +19,7 @@
     "test:login-ui": "node scripts/login-ui-smoke.mjs",
     "test:models-ui": "node scripts/models-ui-smoke.mjs",
     "test:tasks-ui": "node scripts/tasks-ui-smoke.mjs",
+    "test:instance-actions": "node scripts/instance-actions-smoke.mjs",
     "test:account-ui": "node scripts/account-ui-smoke.mjs",
     "diagnose:network": "node scripts/network-check.mjs",
     "test:images-ui": "node scripts/images-ui-smoke.mjs",
