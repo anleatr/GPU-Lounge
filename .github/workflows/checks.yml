@@ -25,3 +25,4 @@ jobs:
           node --test --test-concurrency=1 "tests/*.test.mjs"
       - run: npm run test:tasks-ui
       - run: npm run test:queue-ui
+      - run: npm run test:instance-actions

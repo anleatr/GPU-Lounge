@@ -235,7 +235,13 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
     if (Date.now() - codeCheck.at > 5000) codeCheck = { at: Date.now(), changed: fingerprint() !== startCode };
     return { startedAt, codeChanged: codeCheck.changed, canStop: typeof onStop === 'function', supportsScheduledStart: true };
   }
-  function json(res,status,body) { res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify(body)); }
+  let closing;
+  function json(res,status,body) {
+    // server.close() 会保留在途请求。返回结果后关闭连接，防止界面轮询一直复用它。
+    if (closing) res.setHeader('Connection','close');
+    res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+    res.end(JSON.stringify(body));
+  }
   async function body(req) {
     let size=0, chunks=[];
     for await (const part of req) { size+=part.length; if(size>98304) fail('SIZE','请求过大',{status:413}); chunks.push(part); }
@@ -258,6 +264,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       const host = assertLocalRequest(req);
+      if (closing) fail('STOPPING','本地服务正在退出',{status:503});
       const url = new URL(req.url,`http://${host}`);
       if (url.pathname === '/api/health' && req.method === 'GET') return json(res,200,{ok:true,version:VERSION});
       if(url.pathname.startsWith('/api/')) {
@@ -265,12 +272,12 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         if(req.method === 'GET' && url.pathname === '/api/state') return json(res,200,{...store.publicState(),theme:currentTheme(),
           browser:{status:adapters.autodl.lastStatus || '会话不可用',busy:engine.busy,workingTaskId:engine.workingTask?.id ?? null,
             session:adapters.autodl.sessionStatus?.() || {state:'unavailable',label:'会话不可用',message:'请打开专用浏览器并核验登录',checkedAt:null,browserOpen:false}},
-          autodlInstances: visibleInstances(),
+          autodlInstances: visibleInstances(), transferQueue:transfers.queue(),
           dailyBills: activeDailyBills(), dailyBillsSyncing: !!billSync && billSync.owner === billOwner(),
           wallet:wallet.publicState(),credentialStorage:store.secretStorage.publicState(),regions:REGIONS,gpuCatalog:normalizeGpuCatalog(store.data.gpuCatalog),server:serverState(),now:Date.now()});
         if(req.method==='GET' && url.pathname===cardlessPath)
           return json(res,200,cardless.detail(url.searchParams.get('requestId')));
-        const transferRoute = /^\/api\/transfers\/([a-f0-9-]{36})(?:\/(refresh|verify))?$/.exec(url.pathname);
+        const transferRoute = /^\/api\/transfers\/([a-f0-9-]{36})(?:\/(refresh|verify|resolve-not-submitted|size|delete|restore|read))?$/.exec(url.pathname);
         if(req.method === 'GET' && url.pathname === '/api/transfers')
           return json(res,200,{transfers:transfers.list(url.searchParams.get('requestId'))});
         if(req.method === 'GET' && transferRoute && !transferRoute[2])
@@ -293,6 +300,8 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         if(url.pathname === '/api/transfers') return json(res,200,await transfers.run(data,true));
         if(transferRoute?.[2]==='refresh') return json(res,200,await transfers.refresh(transferRoute[1]));
         if(transferRoute?.[2]==='verify') return json(res,200,transfers.verify(transferRoute[1],data));
+        if(transferRoute?.[2]==='resolve-not-submitted') return json(res,200,transfers.resolveNotSubmitted(transferRoute[1],data));
+        if(transferRoute?.[2]) return json(res,200,transfers.editQueue(transferRoute[1],transferRoute[2],data));
         // 正常停止本地后台：等待当前页面操作结束、保存状态、关闭专用浏览器。不关闭云端实例。
         if(url.pathname === '/api/server/stop') {
           if(data.confirm !== true) fail('CONFIRM','请明确确认停止本地后台',{status:400});
@@ -343,9 +352,11 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
           if(data.clearCredentials!==undefined && typeof data.clearCredentials!=='boolean')fail('CONFIG','清除凭据选项必须为布尔值');
           const result=await browserWork(async()=>{
             if(typeof adapters.autodl.logout!=='function')fail('BROWSER','当前适配器不支持清除专用浏览器登录');
+            if(adapters.autodl.manualLoginActive?.()) fail('PROFILE_BUSY','请先在专用登录窗口按 ⌘Q 退出浏览器。',{status:409});
             let paused=0;
             for(const task of store.tasks())if(task.config.provider==='autodl' && ['queued','watching','preparing','submitting','verifying'].includes(task.state)) {engine.control(task,'pause');paused++;}
             clearInstances();pricePreview=null;
+            await transfers.close();
             const result=await adapters.autodl.logout();
             if (store.data.dailyBills) { delete store.data.dailyBills; store.save(); }
             if(data.clearCredentials===true) {
@@ -495,7 +506,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
         res.writeHead(200, {'Content-Type':'image/png', 'Cache-Control':'no-cache'});
         return res.end(icon);
       }
-      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/account.js':'account.js','/images.js':'images.js','/schedule.js':'schedule.js','/updates.js':'updates.js','/daily-bills.js':'daily-bills.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
+      const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/copy-queue.js':'copy-queue.js','/account.js':'account.js','/images.js':'images.js','/schedule.js':'schedule.js','/updates.js':'updates.js','/daily-bills.js':'daily-bills.js','/style.css':'style.css','/favicon.svg':'favicon.svg'};
       const asset=assets[url.pathname];
       if(!asset) fail('NOT_FOUND','页面不存在',{status:404});
       const contentType=asset.endsWith('.css')?'text/css':asset.endsWith('.js')?'text/javascript':asset.endsWith('.svg')?'image/svg+xml':'text/html';
@@ -529,7 +540,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       console.warn('无法写入本机接口地址，可手动指定回环端口。');
     }
   });
-  let closing, stopBillSync, stopInstanceSync;
+  let stopBillSync, stopInstanceSync;
   if (startEngine) {
     engine.start();
     const busy = () => installing || modifying > 0 || engine.busy || engine.stopping || engine.waitingBrowserRequests > 0;
@@ -549,7 +560,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
     installing = true;
     return () => { installing = false; };
   }
-  return {server,store,engine,adapters,wallet,token,reserveUpdate,close(afterClose){
+  return {server,store,engine,adapters,wallet,transfers,token,reserveUpdate,close(afterClose){
     if (!closing) closing = (async () => {
       stopInstanceSync?.();
       stopBillSync?.();
@@ -557,6 +568,7 @@ export function createApplication({ runtimeDir = process.env.AUTODL_RUNTIME_DIR 
       const closed = new Promise(resolve => server.close(resolve));
       try {
         await engine.stop(); await notifier.stop();
+        await transfers.close();
         const adaptersClosed = await Promise.allSettled(Object.values(adapters).map(a=>a.close?.()));
         await closed;
         if (afterClose) {

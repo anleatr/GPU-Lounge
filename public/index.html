@@ -6,7 +6,7 @@
   <title>GPU 候机室 · AutoDL 监测台</title>
   <link rel="icon" type="image/png" href="/icon.png"><link rel="stylesheet" href="/style.css">
   <script src="/updates.js" defer></script>
-  <script src="/schedule.js" defer></script><script src="/app.js" defer></script><script src="/account.js" defer></script><script src="/daily-bills.js" defer></script><script src="/images.js" defer></script>
+  <script src="/schedule.js" defer></script><script src="/copy-queue.js" defer></script><script src="/app.js" defer></script><script src="/account.js" defer></script><script src="/daily-bills.js" defer></script><script src="/images.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -187,11 +187,32 @@
         </section>
     </section>
     <section id="queue" class="view hidden">
-      <div class="metrics"><article><span>进行中</span><strong id="metric-active">0</strong></article><article><span>已完成</span><strong id="metric-done">0</strong></article><article><span>待处理</span><strong id="metric-attention">0</strong></article></div>
-          <section class="panel queue-panel" id="queue-panel"><div class="panel-heading"><div><h2>全部任务 <span id="task-count" class="count">0</span></h2><p id="queue-summary"></p></div><div class="queue-tools"><button id="toggle-queue" type="button" class="text-button" aria-controls="tasks" aria-expanded="true">收起</button></div></div><div id="tasks" class="tasks"></div>
-            <button type="button" id="toggle-history" class="text-button" aria-controls="tasks" aria-expanded="false" hidden></button>
-          </section>
-
+      <div class="metrics">
+        <article><span>进行中</span><strong id="metric-active">0</strong></article>
+        <article><span>已完成</span><strong id="metric-done">0</strong></article>
+        <article><span>待处理</span><strong id="metric-attention">0</strong></article>
+        <article id="copy-throughput" hidden>
+          <svg viewBox="0 0 144 42" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="rate-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".22"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+            <path fill="url(#rate-fill)" id="rate-area"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" id="rate-line"/>
+          </svg>
+          <div><span>总传输速度</span><strong id="copy-rate"></strong></div>
+        </article>
+      </div>
+      <section class="panel queue-panel" id="queue-panel">
+        <div class="panel-heading">
+          <div><h2>全部任务 <span id="task-count" class="count">0</span></h2><p id="queue-summary"></p></div>
+          <div class="queue-tools">
+            <button id="copy-read" type="button" class="text-button" hidden aria-label="拷贝完成提醒全部标为已读">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2 2 0 0 0 4 0"/></svg>
+              全部已读
+            </button>
+            <button id="toggle-queue" type="button" class="text-button" aria-controls="tasks" aria-expanded="true">收起</button>
+          </div>
+        </div>
+        <div id="tasks" class="tasks"></div>
+        <button type="button" id="toggle-history" class="text-button" aria-controls="tasks" aria-expanded="false" hidden></button>
+      </section>
     </section>
     <section id="settings" class="view hidden">
       <section class="panel appearance" aria-labelledby="appearance-title">
@@ -270,6 +291,13 @@
     </div>
   </dialog>
   <div id="toast" role="status" aria-live="polite" class="toast hidden"></div>
+  <dialog id="copy-delete-dialog" aria-labelledby="copy-delete-title">
+    <div class="dialog-top"><h2 id="copy-delete-title">删除这条拷贝记录？</h2><button type="button" class="icon-button" aria-label="关闭">×</button></div>
+    <div id="copy-delete-name"></div>
+    <p>仅从本地队列移除，不会取消云端拷贝，也不会删除源文件或目标文件。</p>
+    <div class="account-actions"><button type="button" class="button" autofocus>取消</button><button type="button" class="button danger" id="copy-delete-confirm">删除记录</button></div>
+  </dialog>
+  <div class="toast" id="copy-undo" role="status" hidden>已删除本地记录<button type="button">撤销</button></div>
   <dialog id="task-dialog"><div class="dialog-top"><h2 id="detail-title">任务详情</h2><button id="close-dialog" class="icon-button" aria-label="关闭详情">×</button></div><div id="detail-content"></div></dialog>
   <dialog id="task-conflict-dialog" aria-labelledby="conflict-title">
     <div class="dialog-top"><h2 id="conflict-title">已有相同资源的任务</h2></div>

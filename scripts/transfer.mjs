@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file,'utf8')); }
@@ -27,10 +28,10 @@ function origin(env) {
 // No redirects, credential files or implicit retries. Keep the request ID across process restarts.
 export async function runTransferCommand(args,env=process.env) {
   const [command,arg,proof]=args;
-  const count={list:1,find:2,preflight:2,submit:2,get:2,refresh:2,verify:3,
+  const count={list:1,find:2,preflight:2,submit:2,get:2,refresh:2,verify:3,'resolve-not-submitted':3,
     instances:1,clone:2,task:2,'cardless-check':2,'cardless-start':2,'cardless-receipt':2};
   if(count[command]!==args.length)
-    throw new Error('用法：node scripts/transfer.mjs preflight|submit <请求.json> 或 list、find <请求号>、get|refresh <任务ID>、verify <任务ID> <核验.json>、instances、clone <任务.json>、task <任务ID>、cardless-check|cardless-start <开机.json>、cardless-receipt <请求号>');
+    throw new Error('用法：node scripts/transfer.mjs preflight|submit <请求.json> 或 list、find <请求号>、get|refresh|watch <任务ID>、verify|resolve-not-submitted <任务ID> <核验.json>、instances、clone <任务.json>、task <任务ID>、cardless-check|cardless-start <开机.json>、cardless-receipt <请求号>');
   let route='/api/transfers',data;
   if(command==='instances') {route='/api/autodl/instances';data={};}
   if(command==='clone') {
@@ -55,7 +56,7 @@ export async function runTransferCommand(args,env=process.env) {
     if(command==='preflight') route+='/preflight';
     data=readJson(arg);
   }
-  if(['get','refresh','verify'].includes(command)) {
+  if(['get','refresh','verify','resolve-not-submitted'].includes(command)) {
     if(!/^[0-9a-f-]{36}$/.test(arg)) throw new Error('拷贝任务 ID 格式错误');
     route+='/'+arg;
     if(command!=='get') {
@@ -75,10 +76,27 @@ export async function runTransferCommand(args,env=process.env) {
   return result;
 }
 
+// The desktop service monitors the original progress dialog. Reading the
+// cached receipt here never submits, opens a console page or clicks a control.
+export async function watchTransfer(id,env=process.env,report=console.log,wait=delay) {
+  let previous;
+  for (;;) {
+    const item=await runTransferCommand(['get',id],env);
+    const {transferId,status,progress,copiedSize,speed,tracking,reason,checkedAt}=item;
+    const {totalSizeBytes,estimatedProgress,etaSeconds}=item;
+    const line=JSON.stringify({transferId,status,progress,copiedSize,speed,totalSizeBytes,estimatedProgress,etaSeconds,tracking,reason,checkedAt});
+    if(line!==previous) report(line);
+    if(!tracking || status!=='copying') return item;
+    previous=line;
+    await wait(2000);
+  }
+}
+
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
-    const result=await runTransferCommand(process.argv.slice(2));
-    console.log(JSON.stringify(result,null,2));
+    const watch=process.argv[2]==='watch' && process.argv.length===4;
+    const result=watch ? await watchTransfer(process.argv[3]) : await runTransferCommand(process.argv.slice(2));
+    if(!watch) console.log(JSON.stringify(result,null,2));
     if(result.canSubmit===false || result.status==='failed') process.exitCode=2;
   } catch(error) {
     console.error(error.message);

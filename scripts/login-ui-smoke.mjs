@@ -80,6 +80,17 @@ try {
     assert.equal(await page.locator('#connection').textContent(), '已连接');
     assert.equal(await page.locator('#check-browser').isEnabled(), true);
   }
+  setSession('manual_login', false);
+  await page.waitForFunction(() => document.querySelector('#autodl-connection').dataset.session === 'manual_login');
+  assert.match(await page.locator('#browser-status').innerText(), /⌘Q/);
+  for (const id of ['open-browser', 'check-browser', 'logout-browser']) assert.equal(await page.locator('#'+id).isDisabled(), true);
+  setSession('login_interrupted', false);
+  await page.waitForFunction(() => document.querySelector('#browser-session-badge').textContent === '登录中断');
+  assert.match(await page.locator('#browser-status').innerText(), /异常退出/);
+  assert.equal(await page.locator('#open-browser').isEnabled(), true);
+  assert.equal(await page.locator('#check-browser').isDisabled(), true);
+  setSession('unchecked');
+  await page.locator('#check-browser:enabled').waitFor();
   await checkState('login_required', '未登录');
   assert.equal(await page.locator('#open-browser').textContent(), '重新登录');
   await checkState('human_required', '待人工验证');

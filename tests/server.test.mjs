@@ -338,6 +338,25 @@ test('状态接口报告后台启动后磁盘代码是否已变化',async t=>{
     now+=5001;state=await (await f.request('/api/state')).json();assert.equal(state.server.codeChanged,true);
   }finally{Date.now=originalNow;}
 });
+test('登录核验期间退出时完整返回当前结果，关闭轮询连接并释放运行锁',async t=>{
+  const f=await localApp(t), entered=gate(), completed=gate();
+  f.app.adapters.autodl.checkLogin=async()=>{
+    entered.resolve();
+    await completed.promise;
+    return {session:{state:'login_required'}};
+  };
+  const checking=f.request('/api/browser/check',{});
+  await entered.promise;
+  const closing=f.app.close();
+  assert.equal(fs.existsSync(path.join(f.dir,'server.lock')),true);
+  completed.resolve();
+  const response=await checking;
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{session:{state:'login_required'}});
+  assert.equal(response.headers.get('connection'),'close');
+  await closing;
+  assert.equal(fs.existsSync(path.join(f.dir,'server.lock')),false);
+});
 test('正常停止接口需要本地令牌与明确确认，确认后才调用停止回调',async t=>{
   let stops=0;const f=await serverApp(t,{onStop:()=>{stops++;}});
   assert.equal((await f.request('/api/server/stop',{confirm:true},'invalid')).status,403);

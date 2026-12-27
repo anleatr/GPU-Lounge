@@ -103,11 +103,12 @@ async function start() {
   const badges = new Map();
   let lastIndicator = null;
   const updateIndicator = () => {
-    const state = taskIndicator(service.store.tasks());
+    const state = taskIndicator(service.store.tasks(), Date.now(), service.transfers.queue());
     if (state === lastIndicator) return;
     lastIndicator = state;
-    const colors = { searching: [34, 197, 94], allocated: [59, 130, 246], attention: [250, 204, 21] };
-    const labels = { searching: '正在搜索 GPU', allocated: '已占到 GPU', attention: '需要人工确认' };
+    const green = [34, 197, 94], blue = [59, 130, 246];
+    const colors = { searching: green, copying: green, allocated: blue, copied: blue, attention: [250, 204, 21] };
+    const labels = { searching: '正在搜索 GPU', copying: '正在拷贝数据', allocated: '已占到 GPU', copied: '拷贝已完成', attention: '需要人工确认' };
     if (state && !badges.has(state))
       badges.set(state, nativeImage.createFromBitmap(badgeBitmap(colors[state]), { width: 16, height: 16 }));
     if (process.platform === 'win32') window.setOverlayIcon(badges.get(state) || null, labels[state] || '');
@@ -116,7 +117,7 @@ async function start() {
   function onWindowOpened() {
     if (quitting || migrating || !window.isVisible() || !window.isFocused() || window.isMinimized()
         || window.webContents.isLoadingMainFrame() || !window.webContents.getURL().startsWith(origin + '/')) return;
-    try { acknowledgeCompletions(service.store); }
+    try { acknowledgeCompletions(service.store, service.transfers.visibleRecords()); }
     catch (error) { console.error('无法保存任务已读状态', error.code); }
     updateIndicator();
   }

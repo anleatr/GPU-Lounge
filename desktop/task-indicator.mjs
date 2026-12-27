@@ -5,9 +5,11 @@ function unreadCompletion(task) {
     && task.config.provider === 'autodl' && task.config.action === 'execute';
 }
 
+const unreadCopy = row => row.completionUnread === true && ['completed','verified'].includes(row.status);
+
 // 仅由桌面窗口打开事件调用。读取状态、后台轮询及通知投递均不消耗完成提醒。
-export function acknowledgeCompletions(store) {
-  const unread = store.tasks().filter(unreadCompletion);
+export function acknowledgeCompletions(store, copies = []) {
+  const unread = [...store.tasks().filter(unreadCompletion), ...copies.filter(unreadCopy)];
   if (!unread.length) return;
   for (const task of unread) delete task.completionUnread;
   try { store.save(); }
@@ -17,8 +19,9 @@ export function acknowledgeCompletions(store) {
   }
 }
 
-export function taskIndicator(tasks, now = Date.now()) {
+export function taskIndicator(tasks, now = Date.now(), copies = []) {
   // 未读的成功提醒持续显示，打开窗口后恢复其他任务的实时状态。
+  if (copies.some(unreadCopy)) return 'copied';
   if (tasks.some(unreadCompletion)) return 'allocated';
   for (const task of tasks) {
     if (task.deletedAt || task.config.action !== 'execute' || task.config.provider !== 'autodl') continue;
@@ -29,7 +32,7 @@ export function taskIndicator(tasks, now = Date.now()) {
     if (task.operation?.allocatedAt || (task.result?.gpuVerified && !task.result.failed)) return 'allocated';
     return 'searching';
   }
-  return null;
+  return copies.some(row => row.tracking && row.status === 'copying') ? 'copying' : null;
 }
 
 export function badgeBitmap([red, green, blue]) {

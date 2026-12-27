@@ -6,6 +6,7 @@ func verifyLights(at size: Int) {
     let dot = TaskStatusDot(frame: NSRect(x: 0, y: 0, width: size, height: size))
     let states: [(String?, [UInt8])] = [
         ("searching", [34, 197, 94, 255]), ("allocated", [59, 130, 246, 255]),
+        ("copying", [34, 197, 94, 255]), ("copied", [59, 130, 246, 255]),
         ("attention", [250, 204, 21, 255]), (nil, [0, 0, 0, 0])
     ]
     let colors = CGColorSpace(name: CGColorSpace.sRGB)!

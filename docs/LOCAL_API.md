@@ -48,7 +48,7 @@ node scripts/transfer.mjs task 00000000-0000-0000-0000-000000000000
 
 ## 从实验机拷贝到已有存储机
 
-两个 ID 都已知时，使用[数据盘拷贝接口](TRANSFERS.md)。支持在同地区的两台实例间拷贝一个文件或目录。可以让关机的存储机接收，等需要校验文件时再单独请求无卡开机。拷贝不会自动触发开机。
+两个 ID 都已知时，使用[数据盘拷贝接口](TRANSFERS.md)。支持在同地区的两台实例间拷贝一个文件或目录。AutoDL 要求源实例已关机。可以让关机的存储机接收，等需要校验文件时再单独请求无卡开机。拷贝不会自动触发开机。
 
 ```json
 {
@@ -60,7 +60,11 @@ node scripts/transfer.mjs task 00000000-0000-0000-0000-000000000000
 }
 ```
 
-将内容保存为 `copy.json` 后运行 `node scripts/transfer.mjs preflight copy.json`。检查预检结果、源文件清单、目标容量和同名冲突。仅在确定要消耗平台拷贝次数时使用 `node scripts/transfer.mjs submit copy.json`。断线后使用 `node scripts/transfer.mjs find archive-run-001` 核对原任务。
+将内容保存为 `copy.json` 后运行 `node scripts/transfer.mjs preflight copy.json`。检查预检结果、源文件清单和目标容量。请先确认目标没有同名文件，AutoDL 会覆盖同名文件。预检不会点击“确定”或“开始”。仅在确定要消耗平台拷贝次数时使用 `node scripts/transfer.mjs submit copy.json`。提交后用 `node scripts/transfer.mjs watch <transferId>` 查看进度变化，断线后用 `node scripts/transfer.mjs find archive-run-001` 核对原任务。
+
+如果在源机关机前已统计这次要拷贝的文件或目录大小，可在预检和提交时传入可选的 `totalSizeBytes`（正整数字节数）。省略后，GPU-Lounge 会尝试读取拷贝表单和进度窗口里的总量，读取不到仍可正常拷贝。提交后可以在「任务队列 → 详情」调整总量。
+
+自动化程序可轮询 `GET /api/transfers/{transferId}`。`tracking: true` 时，服务每 2 秒读取一次原进度窗口。`copiedSize` 和 `speed` 保留平台单位。`progress` 仅表示平台明确报告的百分比。`estimatedProgress` 和 `etaSeconds` 表示本机估算的百分比和剩余秒数，缺少依据时为 `null`。用 `status` 判断完成状态，详见[进度与外部校验](TRANSFERS.md#进度与外部校验)。
 
 ## 指定一个实例无卡开机
 
@@ -97,4 +101,6 @@ node scripts/transfer.mjs instances
 
 每次独立开机使用唯一的 `requestId`。相同实例和请求号重复提交会返回本机回执，同一请求号指向其他实例返回 HTTP 409。回执描述提交当时的结果，不会随实例后续关机而改变。检测到 `BUSY` 表示浏览器正在执行其他操作。遇到网络异常先查询原请求号，再同步实例，不自动补发。
 
-本版只做合成页面和进程内接口验收，尚未在真实账户上执行无卡开机或跨实例拷贝。平台交互基于 [AutoDL 无卡模式说明](https://www.autodl.com/docs/save_money/) 和 [迁移说明](https://www.autodl.com/docs/migrate_instance/)。若控制台出现无法核实实例 ID 的确认弹窗，会停止自动确认。
+无卡开机预检只检查菜单，不能保证后续确认弹窗可用。提交时，如果弹窗显示实例 ID，必须与请求的完整 ID 一致。如果弹窗省略 ID，程序会重新核对原账户、实例行、关机状态和菜单绑定，并严格匹配已核验的无卡配置和费用（0.5 核 CPU、2 GB 内存、无 GPU、每小时 ¥0.10、最低消费 ¥0.01）。只要弹窗不符或出现额外确认，程序就会停止。收到 `needs_verification` 后请先核对原回执和平台状态，不要自动换请求号重发。
+
+已在真实控制台核对无卡弹窗，并完成一次网页端数据盘拷贝。新版进度接口使用模拟页面验证。平台说明见 [AutoDL 无卡模式说明](https://www.autodl.com/docs/save_money/) 和 [迁移说明](https://www.autodl.com/docs/migrate_instance/)。

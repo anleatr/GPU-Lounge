@@ -33,7 +33,7 @@ const secretProtector = {
 let service, runtimeDir, timer, updates, closing = false;
 let lastState;
 function updateIndicator() {
-  const state = taskIndicator(service.store.tasks());
+  const state = taskIndicator(service.store.tasks(), Date.now(), service.transfers.queue());
   if (state !== lastState) { emit('status', { state }); lastState = state; }
 }
 
@@ -68,7 +68,7 @@ try {
       const command = JSON.parse(line);
       if (command.type === 'stop') await stop();
       if (command.type === 'completions-read' && !closing) {
-        acknowledgeCompletions(service.store);
+        acknowledgeCompletions(service.store, service.transfers.visibleRecords());
         updateIndicator();
       }
       if (command.type === 'update') await updates.command(command.action);

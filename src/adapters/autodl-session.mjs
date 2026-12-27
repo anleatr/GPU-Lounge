@@ -1,13 +1,15 @@
 // 登录检测仅使用网页可见信号，不读取输入值、Cookie 或账号资料。
 export const SESSION_DETAILS = Object.freeze({
   not_open: { label: '未打开登录', message: '先打开专用浏览器，在 AutoDL 官方页面完成登录。' },
+  manual_login: { label: '正在登录', message: '进入实例列表后，在专用浏览器中按 ⌘Q 退出，应用会自动检查登录。' },
+  login_interrupted: { label: '登录中断', message: '专用浏览器异常退出。请重新打开登录窗口，进入实例列表后按 ⌘Q 正常退出。' },
   unchecked: { label: '登录待检查', message: '浏览器已打开。完成登录后，请点击“检查登录状态”。' },
   checking: { label: '正在检查', message: '正在只读检查 AutoDL 实例列表，不会创建、开机或租用 GPU。' },
   ready: { label: '会话可用', message: '已确认专用浏览器能访问 AutoDL 实例列表。首次使用请先运行“只通知”。' },
   login_required: { label: '未登录', message: '请在专用浏览器完成 AutoDL 登录，然后再次检查。' },
   expired: { label: '登录已失效', message: '先前可用的会话已失效或已退出。请重新登录、检查，然后手动恢复任务。' },
   human_required: { label: '待人工验证', message: 'AutoDL 要求人工验证。请先在当前专用浏览器中完成验证与登录，再检查状态；检查会保留正在进行的验证页面。' },
-  unknown: { label: '无法确认', message: '页面尚未加载完成或结构无法识别。请查看专用浏览器，稍后重新检查；不会按已登录处理。' },
+  unknown: { label: '无法确认', message: '尚未确认实例列表或账户名。请稍后点“检查登录”，如果仍无法确认，请重新打开登录窗口。' },
   network_blocked: { label: '网络访问受限', message: '专用浏览器访问 AutoDL 被网络策略拒绝。请退出旧服务，从项目文件夹双击“启动监测台.cmd”重新启动，再打开登录；若仍失败，请检查浏览器的代理、防火墙或组织网络策略。' },
   error: { label: '检查未完成', message: '网络或页面异常导致检查未完成。请稍后重试；这不等于登录已失效。' },
   closed: { label: '浏览器已关闭', message: '专用浏览器已关闭，本机保存的会话未删除。重新打开后请检查登录。' },

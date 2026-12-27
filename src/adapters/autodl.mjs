@@ -1,9 +1,9 @@
-import { withInstancePage } from './instance-page.mjs';
+import { isInstanceTab, withInstancePage } from './instance-page.mjs';
 import { withCardlessPage } from './cardless.mjs';
 import { withTransferPage } from './transfer.mjs';
 import { taskResources } from '../config.mjs';
 import path from 'node:path';
-import os from 'node:os';
+import { installedMacBrowser, MacLoginWindow } from './mac-login.mjs';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { AppError, fail, redact, messageOf } from '../errors.mjs';
@@ -145,6 +145,8 @@ export class AutoDLBrowserAdapter {
     this.runtimeDir = path.resolve(runtimeDir);
     this.profileDir = path.join(this.runtimeDir, 'browser-profile');
     this.desktopSession = desktopSession;
+    this.macLogin = desktopSession && process.platform === 'darwin' && !process.env.AUTODL_BROWSER_CHANNEL
+      ? new MacLoginWindow(this.profileDir) : null;
     this.interactive = !desktopSession;
     this.restorePending = desktopSession && existsSync(this.profileDir);
     this.context = null; this.page = null; this.sessionPage = null; this.prepared = null; this.probed = null;
@@ -167,6 +169,7 @@ export class AutoDLBrowserAdapter {
     const readySince = state === 'ready' ? (this.session?.state === 'ready' ? this.session.readySince : Date.now()) : null;
     this.session = { state, ...SESSION_DETAILS[state], checkedAt: checked ? Date.now() : this.session.checkedAt, ...(readySince ? { readySince } : {}) };
     if (state === 'ready') this.previouslyReady = true;
+    else this.accountName = null;
     this.lastStatus = this.session.message;
     return this.sessionStatus();
   }
@@ -177,12 +180,9 @@ export class AutoDLBrowserAdapter {
   async launchChannel(chromium) {
     if (process.env.AUTODL_BROWSER_CHANNEL) return { channel: process.env.AUTODL_BROWSER_CHANNEL };
     if (process.platform === 'darwin') {
-      for (const name of ['Google Chrome', 'Microsoft Edge']) {
-        for (const apps of ['/Applications', path.join(os.homedir(), 'Applications')]) {
-          const executablePath = path.join(apps, name + '.app', 'Contents', 'MacOS', name);
-          try { await fs.access(executablePath, fs.constants.X_OK); return { executablePath }; } catch {}
-        }
-      }
+      const executablePath = await installedMacBrowser();
+      if (executablePath) return { executablePath };
+      if (this.macLogin) fail('BROWSER', '请先在“应用程序”中安装 Google Chrome 或 Microsoft Edge。');
     }
     try { await fs.access(chromium.executablePath()); return {}; } catch {}
     // 优先复用已安装的 Edge，避免首次运行时自动下载大型浏览器组件。
@@ -192,17 +192,35 @@ export class AutoDLBrowserAdapter {
     }
     return {};
   }
+  async ensureProfile() {
+    await fs.mkdir(this.profileDir, { recursive: true, mode: 0o700 });
+    if ((await fs.lstat(this.profileDir)).isSymbolicLink())
+      fail('PROFILE_PATH', '专用浏览器目录不能是符号链接');
+  }
+  manualLoginActive() {
+    return !this.context && !!this.macLogin?.running();
+  }
+  waitForManualLogin() {
+    // 引擎在下一轮互斥检查时重试。浏览器退出只表示可以核验，不能视为登录成功。
+    this.restorePending = true;
+    if (this.session.state !== 'manual_login') this.setSession('manual_login');
+    return { message: this.session.message, session: this.sessionStatus() };
+  }
   async browser() {
+    if (this.manualLoginActive()) fail('LOGIN_CHECK_REQUIRED', SESSION_DETAILS.manual_login.message);
+    if (this.macLogin?.interrupted) fail('LOGIN_CHECK_REQUIRED', SESSION_DETAILS.login_interrupted.message);
     if (this.page && !this.page.isClosed()) return this.page;
     if (!this.context) {
       const { chromium } = await import('playwright');
-      await fs.mkdir(this.profileDir, { recursive: true });
+      await this.ensureProfile();
       try {
         this.context = await chromium.launchPersistentContext(this.profileDir, {
           // 人工登录使用浏览器安全沙箱，并让页面跟随用户调整的窗口尺寸。
           headless: !this.interactive, chromiumSandbox: true, viewport: null, locale: 'zh-CN',
           // 保留浏览器的钓鱼网站检测与组件更新（含证书吊销列表）；Playwright 默认会关闭它们。
-          ignoreDefaultArgs: ['--disable-client-side-phishing-detection', '--disable-component-update'],
+          ignoreDefaultArgs: ['--disable-client-side-phishing-detection', '--disable-component-update',
+            // 与 macOS 原生窗口使用相同的系统钥匙串，交接过程中不导出登录信息。
+            ...(this.macLogin ? ['--use-mock-keychain', '--password-store=basic'] : [])],
           ...await this.launchChannel(chromium),
         });
       } catch (e) {
@@ -219,8 +237,8 @@ export class AutoDLBrowserAdapter {
         clearTimeout(this.imageTabTimer); this.imageTab = null; this.catalogTab = null; this.cloneCache = null; this.setSession('closed');
       });
     }
-    // 镜像菜单、型号目录标签页只用于读取，不作为任务主页面。
-    const page = this.context.pages().find(p => !p.isClosed() && p !== this.imageTab && p !== this.catalogTab) || await this.context.newPage();
+    // 拷贝进度窗口、镜像菜单和型号目录各有独立标签页，不能被主页面导航覆盖。
+    const page = this.context.pages().find(p => !p.isClosed() && !isInstanceTab(p) && p !== this.imageTab && p !== this.catalogTab) || await this.context.newPage();
     this.page = page;
     page.setDefaultTimeout(12000); page.setDefaultNavigationTimeout(30000);
     page.on('close', () => {
@@ -232,12 +250,32 @@ export class AutoDLBrowserAdapter {
     return page;
   }
   async restoreSession() {
-    // 在引擎的浏览器互斥区内切换，同一个资料目录只能由一个 Edge 进程使用。
+    if (this.manualLoginActive()) return this.waitForManualLogin();
+    if (this.macLogin?.interrupted) {
+      this.restorePending = false;
+      const session = this.setSession('login_interrupted');
+      return { message: session.message, session };
+    }
+    // 在引擎的浏览器互斥区内切换，同一个资料目录只能由一个浏览器进程使用。
+    this.setSession('checking');
     await this.close();
     await this.browser();
     return this.checkLogin();
   }
   async login() {
+    if (this.macLogin) {
+      if (this.manualLoginActive()) return this.waitForManualLogin();
+      await this.close();
+      this.setSession('checking');
+      try {
+        await this.ensureProfile();
+        await this.macLogin.open(await installedMacBrowser(), LIST);
+        return this.waitForManualLogin();
+      } catch (error) {
+        this.setSession('error');
+        throw error;
+      }
+    }
     if (this.desktopSession && !this.interactive) {
       await this.close();
       this.interactive = true;
@@ -265,8 +303,10 @@ export class AutoDLBrowserAdapter {
     }
   }
   async checkLogin() {
+    if (this.macLogin && !this.context && (this.restorePending || this.manualLoginActive()))
+      return this.restoreSession();
     if (!this.context || !this.page || this.page.isClosed()) {
-      if (this.session.state !== 'not_open') this.setSession('closed');
+      if (!['not_open', 'login_interrupted'].includes(this.session.state)) this.setSession('closed');
       return { message: this.session.message, session: this.sessionStatus() };
     }
     const context = this.context;
@@ -300,10 +340,14 @@ export class AutoDLBrowserAdapter {
         const response = await tab.goto(LIST, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await tab.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
         const snapshot = await readSessionSnapshot(tab);
-        const state = classifySessionSnapshot(snapshot, { previouslyReady: this.previouslyReady });
-        const httpFailed = response && response.status() >= 400;
-        this.setSession(httpFailed && !['login_required','expired','human_required'].includes(state) ? 'error' : state, { checked: true });
-        this.accountName = this.session.state === 'ready' ? await readAccountName(tab) : null;
+        let state = classifySessionSnapshot(snapshot, { previouslyReady: this.previouslyReady });
+        if (response?.status() >= 400 && !['login_required','expired','human_required'].includes(state)) state = 'error';
+        // 账户和 ready 一起发布，避免轮询或同步在核验中途看到上一次的账户。
+        if (state === 'ready') {
+          this.accountName = await readAccountName(tab);
+          if (!this.accountName) state = 'unknown';
+        }
+        this.setSession(state, { checked: true });
         if (['login_required','expired','human_required'].includes(state)) await tab.bringToFront();
       }
     } catch (error) {
@@ -322,11 +366,12 @@ export class AutoDLBrowserAdapter {
       this.setSession(state, { checked: true });
       fail(state === 'human_required' ? 'HUMAN_REQUIRED' : 'LOGIN_REQUIRED', this.session.message);
     }
-    if (state === 'ready') this.setSession('ready', { checked: true });
-    else if (new URL(snapshot.url).origin !== BASE || this.session.state !== 'ready') {
+    // 任务页面只能确认已有会话，不能跳过 checkLogin 的账户核验。
+    if (new URL(snapshot.url).origin !== BASE || this.session.state !== 'ready') {
       this.setSession('unknown', { checked: true });
       fail('LOGIN_CHECK_REQUIRED', '尚未确认 AutoDL 登录。请在“连接 AutoDL”中检查登录状态，然后恢复任务');
     }
+    if (state === 'ready') this.setSession('ready', { checked: true });
   }
   async settle() {
     // 初始空表也可能只是异步加载，不能将其立刻当作零库存/空基线。
@@ -1243,6 +1288,7 @@ export class AutoDLBrowserAdapter {
     return {session:this.sessionStatus(),message:'已退出本项目的 AutoDL 登录并清除专用浏览器资料；云端实例与数据盘保留'};
   }
   async close() {
+    if (this.manualLoginActive()) fail('PROFILE_BUSY', SESSION_DETAILS.manual_login.message, { status: 409 });
     this.interactive = !this.desktopSession;
     this.restorePending = false;
     if (this.context) await this.context.close();

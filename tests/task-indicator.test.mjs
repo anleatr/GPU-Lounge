@@ -59,6 +59,30 @@ test('多条完成提醒合并，轮询不清除，打开窗口后一次保存�
   assert.equal(saves,2);
 });
 
+test('拷贝追踪亮绿点，完成后与 GPU 提醒一起已读，保存失败时全部回滚', () => {
+  const config={provider:'autodl',action:'execute'};
+  const task={state:'watching',config};
+  const active={status:'copying',tracking:true};
+  const done={status:'completed',completionUnread:true};
+  const verified={status:'verified',completionUnread:true};
+  const copies=[active,done,verified];
+  assert.equal(taskIndicator([],0,[active]),'copying');
+  assert.equal(taskIndicator([],0,[{...active,tracking:false},{status:'needs_verification'},{status:'failed'}]),null);
+  assert.equal(taskIndicator([{state:'attention',config}],0,[active]),'attention');
+  assert.equal(taskIndicator([task],0,copies),'copied');
+  Object.assign(task,{state:'completed',completionUnread:true});
+  const store={tasks:()=>[task],save(){throw Error('disk');}};
+  assert.throws(()=>acknowledgeCompletions(store,copies),/disk/);
+  assert.ok([task,done,verified].every(t=>t.completionUnread));
+  let saves=0;
+  store.save=()=>{saves++;};
+  acknowledgeCompletions(store,copies);
+  acknowledgeCompletions(store,copies);
+  assert.equal(saves,1);
+  assert.equal(taskIndicator([task],0,copies),'copying');
+  assert.equal(taskIndicator([task],0,[done,verified]),null);
+});
+
 test('手动完成、已删除、仅通知和历史任务不产生未读蓝点，保存失败时保留蓝点', () => {
   const config={provider:'autodl',action:'execute'};
   const done={config,state:'completed',completionUnread:true};

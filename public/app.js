@@ -242,24 +242,26 @@ function renderServer(){
 function renderBrowser(){
   const session=appState.browser?.session || {state:'not_open',label:'未打开登录',message:'先打开专用浏览器，在 AutoDL 官方页面完成登录。',browserOpen:false};
   const ready=session.state==='ready'&&session.browserOpen, checking=session.state==='checking';
-  const busy=!!browserAction||checking, card=$('#autodl-connection'), badge=$('#browser-session-badge');
+  const manual=session.state==='manual_login';
+  const busy=!!browserAction||checking||manual, card=$('#autodl-connection'), badge=$('#browser-session-badge');
   card.dataset.session=session.state;
   $('#account-name').textContent=ready?(session.accountName||''):'';
   $('#account-name').classList.toggle('hidden',!ready||!session.accountName);
-  badge.textContent=session.label;badge.className='badge'+(ready?'': ['expired','human_required','network_blocked','error','unknown','login_required'].includes(session.state)?' warning':' neutral');
-  const showStatus=['error','unknown','network_blocked','human_required'].includes(session.state);
+  const showStatus=manual||['login_interrupted','error','unknown','network_blocked','human_required'].includes(session.state);
+  const warning=(showStatus&&!manual)||['expired','login_required'].includes(session.state);
+  badge.textContent=session.label;badge.className='badge'+(ready?'':warning?' warning':' neutral');
   $('#browser-status').textContent=showStatus?session.message:'';
   $('#browser-status').classList.toggle('hidden',!showStatus);
   $('#browser-checked-at').textContent=session.checkedAt?'最近核验：'+time(session.checkedAt,true):'尚未核验';
   badge.title = $('#browser-checked-at').textContent;
   $('#open-browser').disabled=busy;
   $('#login-link').classList.toggle('hidden',ready);
-  $('#open-browser').textContent=browserAction==='open'?'正在打开…':ready?'打开专用浏览器':['expired','login_required'].includes(session.state)?'重新登录':session.state==='human_required'?'处理人工验证':session.state==='network_blocked'?'重试打开登录':'打开登录';
+  $('#open-browser').textContent=browserAction==='open'?'正在打开…':manual?'等待登录':ready?'打开专用浏览器':['expired','login_required'].includes(session.state)?'重新登录':session.state==='human_required'?'处理人工验证':session.state==='network_blocked'?'重试打开登录':'打开登录';
   $('#check-browser').disabled=busy||!session.browserOpen;
   $('#check-browser').textContent=browserAction==='check'||checking?'正在检查…':'检查登录';
   $('#logout-browser').disabled=busy||!!appState.browser?.busy;
   $('#logout-browser').textContent=browserAction==='logout'?'正在退出…':'退出登录';
-  $('#check-browser').title=session.browserOpen?'只读检查，不会租用 GPU':'请先打开专用浏览器';
+  $('#check-browser').title=manual?session.message:session.browserOpen?'只读检查，不会租用 GPU':'请先打开专用浏览器';
   $('#browser-busy').classList.toggle('hidden',!appState.browser?.busy||!!browserAction||checking);
 }
 function focusLogin(){
@@ -288,22 +290,49 @@ function taskBadge(t) {
 const RECENT_TASKS = 5;
 let showHistory = false;
 const historyToggle = $('#toggle-history');
+copyQueue.bind();
 historyToggle.addEventListener('click', () => {
   showHistory = !showHistory;
   renderTasks();
 });
+const COPY_STATES = {
+  submitting: ['提交中','active'], submitted: ['已提交','active'], copying: ['拷贝中','active'],
+  completed: ['已完成','done','neutral'], verified: ['已核验','done','neutral'],
+  not_submitted: ['未受理','inactive','neutral'],
+  needs_verification: ['待核实','attention','warning'], failed: ['拷贝失败','attention','error'],
+};
+// 拷贝只在展示时合并，不进入 GPU 任务引擎或任务操作接口。
+function queueSnapshot() {
+  const copies=(appState.transferQueue || []).map(copy=>{
+    const state=Object.hasOwn(COPY_STATES,copy.status) ? COPY_STATES[copy.status] : COPY_STATES.needs_verification;
+    const [label,group,style='']=state;
+    return {...copy,isCopy:true,label,group,style};
+  });
+  const tasks=copies.length ? [...copies,...appState.tasks].sort((a,b)=>b.createdAt-a.createdAt) : appState.tasks;
+  const counts={active:0,waiting:0,done:0,attention:0,inactive:0};
+  for(const task of tasks) {
+    if(task.isCopy) counts[task.group]++;
+    else if(waitingForStart(task)) counts.waiting++;
+    else if(ACTIVE.includes(task.state)) counts.active++;
+    else if(task.state==='completed') counts.done++;
+    else if(['attention','reconciling'].includes(task.state)) counts.attention++;
+    else counts.inactive++;
+  }
+  return {tasks,...counts};
+}
 function renderTasks(){
-  // 服务端按创建时间倒序返回；统计与详情保留完整队列，轮询只渲染当前展开的卡片。
-  const tasks=appState.tasks;
+  const snapshot=queueSnapshot();
+  const {tasks}=snapshot;
+  copyQueue.update(appState.transferQueue || [],appState.now);
   const older = Math.max(0, tasks.length - RECENT_TASKS);
   if (!older) showHistory = false;
   historyToggle.hidden = !older;
   historyToggle.textContent = showHistory ? '收起历史任务' : '展开更早的 ' + older + ' 个任务';
   historyToggle.setAttribute('aria-expanded', String(showHistory));
   const visible = showHistory ? tasks : tasks.slice(0, RECENT_TASKS);
-  $('#metric-active').textContent=tasks.filter(t=>ACTIVE.includes(t.state)&&!waitingForStart(t)).length;
-  $('#metric-done').textContent=tasks.filter(t=>t.state==='completed').length;
-  $('#metric-attention').textContent=tasks.filter(t=>['attention','reconciling'].includes(t.state)).length;
+  $('#metric-active').textContent=snapshot.active;
+  $('#metric-done').textContent=snapshot.done;
+  $('#metric-attention').textContent=snapshot.attention;
   $('#task-count').textContent=tasks.length;
   const list = $('#tasks');
   if (!tasks.length) {
@@ -322,7 +351,7 @@ function renderTasks(){
       cursor = card.nextElementSibling;
     }
   }
-  renderQueueToggle();
+  renderQueueToggle(snapshot);
 }
 const EMPTY_TASK_LIST = '<div class="empty">暂无任务</div>';
 const cardMarkup = new WeakMap();
@@ -355,6 +384,7 @@ function taskCardHtml(t) {
   const canResume = ['paused','attention','found','expired'].includes(t.state) && (!t.operation || t.operation.receipt);
   const id = esc(t.id);
   return `<article class="task-card" data-task-id="${id}" data-active="${ACTIVE.includes(t.state)&&!scheduled}" data-completed="${complete}">
+    <div class="queue-icon gpu-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></div>
     <div class="task-top"><h3>${esc(title)}</h3>${taskBadge(t)}</div>
     <div class="task-meta">${meta.map(text => `<span>${esc(text)}</span>`).join('')}</div>
     <div class="task-progress${t.lastError||t.balanceLow?' error':''}">${esc(progress)}</div>
@@ -372,7 +402,8 @@ function taskCardHtml(t) {
 }
 // 每次轮询只解析发生变化的卡片，保留其他任务上正在点击的按钮和滚动锚点。
 function renderTaskCard(task, card) {
-  const html = taskCardHtml(task);
+  const html = task.isCopy ? copyQueue.cardHtml(task) : taskCardHtml(task);
+  if (task.isCopy && card) copyQueue.syncOptions(card,task);
   if (card && cardMarkup.get(card) === html) return card;
   const template = document.createElement('template');
   template.innerHTML = html;
@@ -380,7 +411,8 @@ function renderTaskCard(task, card) {
   if (card) {
     card.dataset.active = next.dataset.active;
     card.dataset.completed = next.dataset.completed;
-    for (const selector of ['.task-top h3', '.task-top .badge', '.task-meta', '.task-progress', '.task-bottom small', '.task-buttons']) {
+    const fields=task.isCopy ? ['.queue-icon','.copy-metrics'] : ['.task-bottom small', '.task-buttons'];
+    for (const selector of ['.task-top h3', '.task-top .badge', '.task-meta', '.task-progress', ...fields]) {
       const current = card.querySelector(selector), updated = next.querySelector(selector);
       if (current.innerHTML !== updated.innerHTML) current.innerHTML = updated.innerHTML;
       if (current.className !== updated.className) current.className = updated.className;
@@ -392,11 +424,10 @@ function renderTaskCard(task, card) {
   return card;
 }
 let queueCollapsed=(()=>{try{return localStorage.getItem('queueCollapsed')==='1';}catch{return false;}})();
-function renderQueueToggle(){
-  const panel=$('#queue-panel'),button=$('#toggle-queue'),tasks=appState.tasks||[];
+function renderQueueToggle({tasks,waiting,active,attention}=queueSnapshot()){
+  const panel=$('#queue-panel'),button=$('#toggle-queue');
   panel.classList.toggle('collapsed',queueCollapsed);
   button.textContent=queueCollapsed?'展开':'收起';button.setAttribute('aria-expanded',String(!queueCollapsed));
-  const waiting=tasks.filter(waitingForStart).length,active=tasks.filter(t=>ACTIVE.includes(t.state)).length-waiting,attention=tasks.filter(t=>['attention','reconciling'].includes(t.state)).length;
   $('#queue-summary').textContent=queueCollapsed?'已收起：进行中 '+active+' 个，'+(waiting?'待定时启动 '+waiting+' 个，':'')+'需要处理 '+attention+' 个，其余 '+(tasks.length-active-waiting-attention)+' 个。':'';
 }
 $('#toggle-queue').addEventListener('click',()=>{queueCollapsed=!queueCollapsed;try{localStorage.setItem('queueCollapsed',queueCollapsed?'1':'0');}catch{}renderQueueToggle();});
@@ -444,6 +475,7 @@ async function readState(){
     $('#last-updated').hidden=true;
     renderServer();renderModelCatalog();renderBrowser();
     if(!$('#queue').classList.contains('hidden'))renderTasks();
+    else copyQueue.resetView();
     notifyDesktop();if(detailId&&$('#task-dialog').open)renderDetail();
     if(!initialSettings){initialSettings=true;const form=$('#settings-form');for(const key of Object.keys(appState.settings)){if(form.elements[key]){if(form.elements[key].type==='checkbox')form.elements[key].checked=appState.settings[key];else form.elements[key].value=appState.settings[key];}}}
     window.dispatchEvent(new Event('appstatechange'));

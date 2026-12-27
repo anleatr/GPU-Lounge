@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autodl-queue-ui-'));
 let now = Date.now(), balanceCalls = 0;
 const adapter = Object.assign(new SyntheticAdapter(), {
-  sessionStatus: () => ({ state:'ready', browserOpen:true, label:'会话可用', readySince:1 }),
+  sessionStatus: () => ({ state:'ready', accountName:'Synthetic', browserOpen:true, label:'会话可用', readySince:1 }),
   instances: async () => [],
 });
 const app = createApplication({
@@ -29,8 +29,9 @@ for (let i=0;i<20;i++) {
   const task=app.store.create(normalizeConfig(configInput({name:'队列测试任务 '+i})));
   app.store.patch(task,{state:'cancelled'});
 }
-const browser=await chromium.launch({channel:process.platform==='darwin'?'chrome':'msedge',headless:true});
+let browser;
 try {
+  browser=await chromium.launch({channel:process.platform==='darwin'?'chrome':'msedge',headless:true});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   const base='http://127.0.0.1:'+app.server.address().port;
   const page=await browser.newPage({viewport:{width:1440,height:900}});
@@ -137,10 +138,77 @@ try {
     heldScan.resolve({hosts:[],summary:'合成资源检查结束'});
     await round;
   }
+  // Same state poll as GPU tasks. No platform calls or real transfer are needed.
+  const copy={
+    transferId:'d85443fc-a644-4410-bc1d-c534b63eb354',requestId:'copy-1',owner:'Synthetic',submittedAt:Date.now()+1000,
+    sourceInstanceId:'source01-11111111',targetInstanceId:'target01-22222222',
+    source:{name:'实验机'},target:{name:'数据机'},sourcePath:'outputs/<test>&模型',
+    status:'copying',progressSource:'dialog',progress:null,copiedSize:'6.75GB',speed:'83.59MB/s',
+  };
+  app.store.data.transfers=[copy,{...copy,owner:'Other',transferId:'private',sourcePath:'other-account'}];
+  app.transfers.follow(copy.transferId,{read:async()=>({...copy}),close:async()=>{}});
+  await history.click();
+  await page.evaluate(()=>refresh());
+  const live=page.locator('#tasks .copy-card');
+  assert.equal(await cards.count(),5);
+  assert.equal(await live.count(),1);
+  assert.equal(await cards.first().getAttribute('data-task-id'),'transfer-'+copy.transferId);
+  assert.equal(await live.locator('[data-command],progress,test').count(),0);
+  assert.equal(await live.locator('[data-copy]').count(),2);
+  assert.equal(await page.locator('#copy-rate').textContent(),'83.59 MB/s');
+  assert.match(await live.innerText(),/实验机 → 数据机/);
+  assert.match(await live.innerText(),/outputs\/<test>&模型/);
+  assert.match(await live.innerText(),/83\.59 MB\/s/);
+  assert.equal(await live.locator('.badge').textContent(),'拷贝中');
+  const active=Number(await page.locator('#metric-active').textContent());
+  const done=Number(await page.locator('#metric-done').textContent());
+  const count=Number(await page.locator('#task-count').textContent());
+  assert.equal(count,app.store.publicState().tasks.length+1);
+  assert.equal(await history.getAttribute('aria-expanded'),'false');
+  Object.assign(copy,{copiedSize:'13.77GB',speed:'101.09MB/s'});
+  await page.evaluate(()=>refresh());
+  assert.match(await live.innerText(),/13\.77 GB/);
+  assert.match(await live.innerText(),/101\.09 MB\/s/);
+  await live.locator('[data-copy=details]').click();
+  await live.locator('input[value=manual]').check();
+  const amount=live.locator('input[name=amount]');
+  await amount.fill('10');
+  assert.ok(await live.locator('button[type=submit]').isDisabled());
+  await amount.fill('27.54');
+  Object.assign(copy,{speed:'90.00MB/s'});
+  await page.evaluate(()=>refresh());
+  assert.equal(await amount.inputValue(),'27.54');
+  await live.locator('button[type=submit]').click();
+  await live.locator('progress[value="50"]').waitFor();
+  assert.match(await live.innerText(),/预计剩余/);
+  await live.locator('[data-copy=delete]').click();
+  await page.locator('#copy-delete-dialog [autofocus]').click();
+  await live.locator('[data-copy=delete]').click();
+  await page.locator('#copy-delete-confirm').click();
+  await live.waitFor({state:'detached'});
+  assert.equal(app.transfers.observers.size,1);
+  await page.locator('#copy-undo button').click();
+  await live.locator('progress[value="50"]').waitFor();
+  for(const width of [375,930,1440]) {
+    await page.setViewportSize({width,height:900});
+    assert.equal(await live.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  }
+  app.transfers.apply(app.transfers.get(copy.transferId),{status:'completed'});
+  await app.transfers.stopFollowing(copy.transferId);
+  await page.evaluate(()=>refresh());
+  assert.equal(await live.locator('.badge.copy-unread').textContent(),'已完成');
+  assert.equal(Number(await page.locator('#metric-active').textContent()),active-1);
+  assert.equal(Number(await page.locator('#metric-done').textContent()),done+1);
+  assert.doesNotMatch(await live.innerText(),/MB\/s/);
+  assert.equal(await live.locator('[data-command]').count(),0);
+  await live.locator('[data-copy=details]').click();
+  await live.locator('.badge.copy-unread').waitFor({state:'detached'});
+  assert.ok(await live.locator('.copy-info').isVisible());
+  assert.equal(await live.locator('form').count(),0);
   assert.deepEqual(errors,[]);
-  console.log('余额刷新、队列滚动和焦点、检查资源时完成和删除其他任务均通过。');
+  console.log('余额刷新、队列滚动和焦点、独立任务操作及拷贝进度均通过。');
 } finally {
-  await browser.close();
+  await browser?.close();
   await app.close();
   const target=path.resolve(dir);
   assert.equal(path.dirname(target),path.resolve(os.tmpdir()));
